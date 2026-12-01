@@ -82,10 +82,6 @@ def incident_text(row, title=None):
     if row.get("created_at"):
         lines.append("🕒 " + card_datetime(row["created_at"], row.get("timezone")))
     lines.append("")
-    if row.get("policy_rule"):
-        lines.append(
-            "Правило: " + RULE_NAMES.get(row["policy_rule"], row["policy_rule"])
-        )
     if row.get("strike_group_id") and not row.get("active_strike"):
         lines.append(
             "Связанное предложение: страйк учитывается один раз за весь случай."
@@ -117,8 +113,12 @@ def incident_text(row, title=None):
                 .decode("utf-16-le", errors="ignore")
             )
     confidence = row.get("confidence")
+    lines.append("")
+    if row.get("policy_rule"):
+        lines.append(
+            "📋 Правило: " + RULE_NAMES.get(row["policy_rule"], row["policy_rule"])
+        )
     lines += [
-        "",
         "📝 Причина: " + label(row.get("reason"))[:400],
         "📊 Проверка моделью: данных недостаточно"
         if row.get("model_label") == "REVIEW"
