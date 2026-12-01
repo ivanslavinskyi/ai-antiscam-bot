@@ -65,6 +65,7 @@ LABELS = {
     "roles": "Роли",
 }
 SETTINGS = {
+    "moderation_profile": "Правила сообщества",
     "auto_whitelist_enabled": "Автовайтлист",
     "auto_whitelist_threshold": "Сообщений до доверия",
     "confidence_threshold": "Порог уверенности",
@@ -114,6 +115,7 @@ SETTING_SECTIONS = {
         "Дополнительно",
         "Точные правила проверки и защиты от запоздалых действий. Обычно достаточно текущих значений.",
         (
+            "moderation_profile",
             "confidence_threshold",
             "context",
             "categories",
@@ -126,6 +128,10 @@ SETTING_SECTIONS = {
 
 def policy_value(field, policy):
     value = policy[field]
+    if field == "moderation_profile":
+        from app.v2.moderation_policy import PROFILE_NAMES
+
+        return PROFILE_NAMES[value]
     if field in {"mute_seconds", "notice_ttl_seconds", "max_action_age_seconds"}:
         if not value:
             return "Не удалять"
@@ -173,6 +179,7 @@ ACTION_REASONS = {
 def setting_prompt(key):
     default = Policy().model_dump()[key]
     hints = {
+        "moderation_profile": "Выберите общие правила или профиль группы украинцев в Швейцарии. В швейцарском профиле запрещены реклама и рекрутинг; исключение — подробное очное мероприятие со швейцарским адресом. Автовайтлист сохраняется. Для ввода: standard или ua_ch_refugees.",
         "mute_seconds": "Введите длительность в секундах: 3600 — 1 час, 86400 — 1 день, 604800 — 7 дней.",
         "notice_ttl_seconds": "Через сколько секунд удалять короткие предупреждения бота в рабочей группе. 60 — минута, 0 — не удалять. Карточки в админке сохраняются.",
         "max_action_age_seconds": "Максимальный возраст сообщения для автоматического наказания, в секундах. 900 — 15 минут. Более старые случаи остаются для ручного решения.",

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from app.v2 import SCHEMA_REVISION
 
 
 def engine_for(url: str) -> AsyncEngine:
@@ -29,7 +30,7 @@ async def check_ready(engine: AsyncEngine) -> None:
         revision = (
             await conn.execute(text("SELECT version_num FROM alembic_version"))
         ).scalar()
-        if revision != "0007_group_requests":
+        if revision != SCHEMA_REVISION:
             raise RuntimeError(
                 "Schema is not ready. Run the explicit migration procedure."
             )

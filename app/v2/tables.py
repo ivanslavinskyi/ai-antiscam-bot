@@ -231,6 +231,8 @@ incidents = Table(
     Column("human_label", String(16)),
     Column("model_label", String(16)),
     Column("category", String(32)),
+    Column("policy_rule", String(32)),
+    Column("strike_group_id", Uuid),
     Column("confidence", Float),
     Column("reason", Text),
     Column("complete", Boolean, nullable=False, server_default="true"),
@@ -240,6 +242,12 @@ incidents = Table(
     timestamp("updated_at"),
     UniqueConstraint("chat_id", "incident_key"),
     UniqueConstraint("chat_id", "id"),
+)
+Index(
+    "ix_incidents_strike_group",
+    incidents.c.chat_id,
+    incidents.c.user_id,
+    incidents.c.strike_group_id,
 )
 checks = Table(
     "checks",
@@ -255,6 +263,8 @@ checks = Table(
     Column("status", String(24), nullable=False),
     Column("label", String(16)),
     Column("category", String(32)),
+    Column("policy_rule", String(32)),
+    js("evidence"),
     Column("confidence", Float),
     Column("reason", Text),
     js("usage"),

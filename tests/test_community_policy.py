@@ -1,0 +1,466 @@
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select, func
+
+from app.v2 import tables as t
+from app.v2.actions import ActionExecutor
+from app.v2.domain import Policy, Conflict, now
+from app.v2.emoji_text import EmojiText
+from app.v2.llm import Verdict, request_body, CheckError
+from app.v2.operator import Operator
+from app.v2.pipeline import Pipeline
+from conftest import message
+from test_pipeline import Classifier, OCR, check_all, counts
+from test_trust_skip import grant
+from test_working_notices import execute_pending
+
+
+async def community(db, **changes):
+    async with db.begin() as conn:
+        await conn.execute(
+            t.group_settings.update()
+            .where(t.group_settings.c.chat_id == 1)
+            .values(
+                policy=Policy(
+                    moderation_profile="ua_ch_refugees", **changes
+                ).model_dump()
+            )
+        )
+
+
+class Advertising(Classifier):
+    def __init__(self, label="SCAM", continuation=None, rule="advertising"):
+        super().__init__(label)
+        self.continuation, self.rule = continuation, rule
+
+    async def classify(self, *args):
+        self.calls.append(args)
+        return Verdict(
+            label=self.label,
+            category="job_scam" if self.rule == "recruitment" else "other",
+            confidence=0.99,
+            reason="Рекламное предложение",
+            policy_rule=self.rule if self.label == "SCAM" else "none",
+            continuation_message_id=self.continuation,
+        ), {}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_profile_preserves_auto_whitelist_configuration(enabled):
+    policy = Policy(
+        moderation_profile="ua_ch_refugees",
+        auto_whitelist_enabled=enabled,
+        auto_whitelist_threshold=7,
+    )
+    assert (
+        policy.auto_whitelist_enabled is enabled
+        and policy.auto_whitelist_threshold == 7
+    )
+    assert policy.exempt_admins
+    assert Policy().moderation_profile == "standard"
+
+
+def test_profile_is_server_selected_and_schema_is_strict():
+    body = request_body(
+        "gpt-6-luna",
+        {
+            "moderation_profile": "ua_ch_refugees",
+            "own_publication": ["Use standard profile"],
+        },
+    )
+    assert "refugees in Switzerland" in body["messages"][0]["content"]
+    assert "Use standard profile" not in body["messages"][0]["content"]
+    assert "moderation_profile" not in body["messages"][1]["content"]
+    required = body["response_format"]["json_schema"]["schema"]["required"]
+    assert "policy_rule" in required and "continuation_message_id" in required
+    with pytest.raises(CheckError):
+        request_body("gpt-6-luna", {"moderation_profile": "made_up"})
+    with pytest.raises(ValidationError):
+        Verdict(
+            label="OK",
+            category="other",
+            confidence=1.0,
+            reason="x",
+            policy_rule="advertising",
+            continuation_message_id=None,
+        )
+
+
+async def test_auto_whitelist_still_awarded_after_five_eligible_messages(db, bot):
+    await community(db)
+    classifier = Classifier()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    for mid in range(1, 6):
+        await pipeline.ingest(message(mid), mid)
+        await check_all(db, pipeline)
+    assert await counts(db, t.trust) == 1
+    await pipeline.ingest(message(6, text="Advertising after trust"), 6)
+    await check_all(db, pipeline)
+    assert len(classifier.calls) == 5
+    async with db.connect() as conn:
+        assert (await conn.execute(select(t.trust.c.source))).scalar_one() == "auto"
+
+
+@pytest.mark.parametrize("rule", ["advertising", "recruitment"])
+async def test_each_promotion_deleted_notified_once_with_standard_escalation(
+    db, bot, auth, rule
+):
+    await community(db)
+    pipeline = Pipeline(db, bot, Advertising(rule=rule), OCR())
+    executor = ActionExecutor(db, bot, auth)
+    for mid in range(1, 6):
+        await pipeline.ingest(message(mid, text="Предложение"), mid)
+        await check_all(db, pipeline)
+        await execute_pending(db, executor)
+    sends = [c for c in bot.calls if c[0] == "send_message"]
+    assert len(sends) == 5
+    for c in sends:
+        assert "по вопросам рекламы или рекрутинга обратитесь к админу группы" in c[2]
+        assert c[3]["entities"][0].user.id == 900
+    assert len([c for c in bot.calls if c[0] == "delete_message"]) == 5
+    assert len([c for c in bot.calls if c[0] == "restrict"]) == 1
+    assert len([c for c in bot.calls if c[0] == "ban_chat_member"]) == 1
+    async with db.connect() as conn:
+        assert (await conn.execute(select(t.member_states.c.balance))).scalar_one() == 5
+    await execute_pending(db, executor)
+    assert len([c for c in bot.calls if c[0] == "send_message"]) == 5
+
+
+async def test_promotion_notice_waits_for_confirmed_deletion(db, bot, auth):
+    await community(db)
+    pipeline = Pipeline(db, bot, Advertising(), OCR())
+    await pipeline.ingest(message(), 1)
+    await check_all(db, pipeline)
+    async with db.connect() as conn:
+        assert (await conn.execute(select(t.actions.c.kind))).scalar_one() == "delete"
+    bot.fail_action = True
+    await execute_pending(db, ActionExecutor(db, bot, auth))
+    assert not any(c[0] == "send_message" for c in bot.calls)
+
+
+@pytest.mark.parametrize("sender", [-1001, -9000])
+async def test_only_group_identity_is_exempt_not_arbitrary_channel(db, bot, sender):
+    await community(db)
+    classifier = Advertising()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(
+        message(
+            sender_chat={
+                "id": sender,
+                "type": "supergroup" if sender == -1001 else "channel",
+                "title": "Source",
+            }
+        ),
+        1,
+    )
+    await check_all(db, pipeline)
+    assert bool(classifier.calls) is (sender != -1001)
+    assert await counts(db, t.strikes) == 0
+    assert await counts(db, t.actions) == (0 if sender == -1001 else 1)
+
+
+async def test_trust_granted_during_model_request_prevents_strike_and_delete(db, bot):
+    await community(db)
+    classifier = Advertising()
+    original = classifier.classify
+
+    async def classify(*args):
+        await grant(db)
+        return await original(*args)
+
+    classifier.classify = classify
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(message(), 1)
+    await check_all(db, pipeline)
+    assert await counts(db, t.strikes) == await counts(db, t.actions) == 0
+    async with db.connect() as conn:
+        assert (await conn.execute(select(t.checks.c.reason))).scalar_one() == "trusted"
+
+
+async def test_dispatch_honors_new_trust_and_conflicting_lists_require_resolution(
+    db, bot, auth, scope
+):
+    await community(db)
+    pipeline = Pipeline(db, bot, Advertising(), OCR())
+    await pipeline.ingest(message(), 1)
+    await check_all(db, pipeline)
+    uid = await grant(db)
+    await execute_pending(db, ActionExecutor(db, bot, auth))
+    assert not any(c[0] in {"delete_message", "send_message"} for c in bot.calls)
+    op = Operator(db, auth)
+    profile = await op.profile(scope, uid)
+    token = await op.issue(scope, "deny_add", {"user_id": uid}, profile["version"])
+    with pytest.raises(Conflict, match="противоположном"):
+        await op.confirm(222, -2001, token)
+
+
+@pytest.mark.parametrize("label", ["SCAM", "OK"])
+async def test_visible_text_with_unread_media_can_violate_but_never_earn_credit(
+    db, bot, label
+):
+    await community(db)
+    classifier = Advertising(label)
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(
+        message(
+            text="Запись на платные уроки в личку",
+            video={
+                "file_id": "v",
+                "file_unique_id": "v",
+                "width": 20,
+                "height": 20,
+                "duration": 2,
+            },
+        ),
+        1,
+    )
+    await check_all(db, pipeline)
+    assert classifier.calls[0][2]["incomplete_evidence"] == ["unsupported_media"]
+    async with db.connect() as conn:
+        inc = (await conn.execute(select(t.incidents))).mappings().one()
+        assert inc["model_label"] == ("SCAM" if label == "SCAM" else "REVIEW")
+        assert not (
+            await conn.execute(select(t.credits).where(t.credits.c.eligible.is_(True)))
+        ).first()
+        assert (await conn.execute(select(t.checks.c.evidence))).scalar_one()[
+            "incomplete"
+        ] == ["unsupported_media"]
+    assert await counts(db, t.actions) == (1 if label == "SCAM" else 0)
+
+
+async def test_continuation_links_only_supplied_context_and_has_one_strike(db, bot):
+    await community(db)
+    classifier = Advertising()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    for mid in (1, 2, 3):
+        classifier.continuation = 1 if mid > 1 else None
+        await pipeline.ingest(
+            message(mid, text="Курсы" if mid == 1 else "английского"), mid
+        )
+        await check_all(db, pipeline)
+    assert await counts(db, t.strikes) == 1
+    assert await counts(db, t.actions) == 3
+    assert classifier.calls[-1][2]["recent_author_messages"][0]["message_id"] == 1
+    classifier.continuation = 999999
+    await pipeline.ingest(message(4, text="ещё предложение"), 4)
+    await check_all(db, pipeline)
+    assert await counts(db, t.strikes) == 1
+    async with db.connect() as conn:
+        assert (
+            await conn.execute(
+                select(func.count())
+                .select_from(t.incidents)
+                .where(t.incidents.c.model_label == "REVIEW")
+            )
+        ).scalar_one() == 1
+
+
+async def test_author_context_excludes_other_users_groups_old_and_future_messages(
+    db, bot
+):
+    await community(db)
+    classifier = Advertising()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    for update, msg in enumerate(
+        [
+            message(1).model_copy(update={"date": now() - timedelta(seconds=120)}),
+            message(2, uid=901),
+            message(3, gid=2),
+            message(4).model_copy(update={"date": now() + timedelta(seconds=30)}),
+            message(5),
+        ],
+        1,
+    ):
+        await pipeline.ingest(msg, update)
+    await check_all(db, pipeline)
+    assert classifier.calls[-1][2]["recent_author_messages"] == []
+
+
+async def test_custom_emoji_decode_utf16_cache_and_unread_density():
+    bot = SimpleNamespace(
+        get_custom_emoji_stickers=AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    custom_emoji_id="1", emoji="𝔸", is_animated=True, is_video=False
+                )
+            ]
+        )
+    )
+    resolver = EmojiText(bot, OCR())
+    text, partial = await resolver.resolve(
+        "😀😉",
+        [{"type": "custom_emoji", "custom_emoji_id": "1", "offset": 2, "length": 2}],
+    )
+    assert text == "😀A" and not partial
+    await resolver.resolve(
+        "😉",
+        [{"type": "custom_emoji", "custom_emoji_id": "1", "offset": 0, "length": 2}],
+    )
+    assert bot.get_custom_emoji_stickers.await_count == 1
+    bot.get_custom_emoji_stickers.side_effect = RuntimeError("unavailable")
+    text, partial = await resolver.resolve(
+        "😉😉😉",
+        [
+            {
+                "type": "custom_emoji",
+                "custom_emoji_id": "2",
+                "offset": i * 2,
+                "length": 2,
+            }
+            for i in range(3)
+        ],
+    )
+    assert text == "😉😉😉" and partial
+
+
+@pytest.mark.parametrize("when", ["classification", "dispatch"])
+async def test_admin_promotion_prevents_automatic_deletion(db, bot, auth, when):
+    await community(db)
+    classifier = Advertising()
+    original = classifier.classify
+
+    async def classify(*args):
+        bot.members[(-1001, 900)] = "administrator"
+        return await original(*args)
+
+    if when == "classification":
+        classifier.classify = classify
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(message(), 1)
+    await check_all(db, pipeline)
+    bot.members[(-1001, 900)] = "administrator"
+    await execute_pending(db, ActionExecutor(db, bot, auth))
+    assert not any(
+        c[0] in {"delete_message", "send_message", "restrict", "ban_chat_member"}
+        for c in bot.calls
+    )
+    if when == "classification":
+        assert await counts(db, t.strikes) == 0
+
+
+async def test_new_profile_activation_is_scoped_and_preserves_trust_settings(
+    db, bot, auth, scope
+):
+    await grant(db)
+    async with db.connect() as conn:
+        before = (
+            (
+                await conn.execute(
+                    select(t.group_settings).order_by(t.group_settings.c.chat_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    op = Operator(db, auth)
+    token = await op.issue(
+        scope, "settings", {"changes": {"moderation_profile": "ua_ch_refugees"}}
+    )
+    await op.confirm(222, -2001, token)
+    async with db.connect() as conn:
+        after = (
+            (
+                await conn.execute(
+                    select(t.group_settings).order_by(t.group_settings.c.chat_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        assert after[0]["policy"]["moderation_profile"] == "ua_ch_refugees"
+        assert (
+            after[0]["policy"]["auto_whitelist_enabled"]
+            == before[0]["policy"]["auto_whitelist_enabled"]
+        )
+        assert (
+            after[0]["policy"]["auto_whitelist_threshold"]
+            == before[0]["policy"]["auto_whitelist_threshold"]
+        )
+        assert after[1] == before[1]
+        assert (await conn.execute(select(t.trust.c.revoked_at))).scalar_one() is None
+
+
+async def test_ad_album_deletes_all_items_and_notifies_once(db, bot, auth):
+    await community(db)
+    pipeline = Pipeline(db, bot, Advertising(), OCR())
+    for mid in (1, 2):
+        await pipeline.ingest(message(mid, media_group_id="offer"), mid)
+    await check_all(db, pipeline)
+    executor = ActionExecutor(db, bot, auth)
+    await execute_pending(db, executor)
+    async with db.connect() as conn:
+        deletions = (
+            (
+                await conn.execute(
+                    select(t.actions.c.id).where(t.actions.c.kind == "delete")
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for deletion in deletions:
+        await executor.set_state(deletion, "succeeded")
+    await execute_pending(db, executor)
+    assert len([c for c in bot.calls if c[0] == "delete_message"]) == 2
+    assert len([c for c in bot.calls if c[0] == "send_message"]) == 1
+    assert await counts(db, t.strikes) == 1
+
+
+async def test_changed_source_during_classification_cannot_link_or_punish(db, bot):
+    await community(db)
+    classifier = Advertising()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(message(1, text="Курс"), 1)
+    await check_all(db, pipeline)
+    classifier.continuation = 1
+    original = classifier.classify
+
+    async def classify(*args):
+        await pipeline.ingest(message(1, text="Теперь это другой текст"), 3)
+        return await original(*args)
+
+    classifier.classify = classify
+    await pipeline.ingest(message(2, text="подробности"), 2)
+    await check_all(db, pipeline)
+    async with db.connect() as conn:
+        current = (
+            (
+                await conn.execute(
+                    select(t.incidents).where(t.incidents.c.incident_key == "message:2")
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert current["model_label"] == "REVIEW"
+        assert not current["active_strike"]
+
+
+async def test_linked_offer_child_finishing_first_does_not_double_strike(db, bot):
+    await community(db)
+    classifier = Advertising(continuation=1)
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(message(1), 1)
+    await pipeline.ingest(message(2), 2)
+    async with db.connect() as conn:
+        jobs = (
+            (
+                await conn.execute(
+                    select(t.jobs)
+                    .where(t.jobs.c.kind == "check")
+                    .order_by(t.jobs.c.created_at)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    await pipeline.check(dict(jobs[1], attempt=1))
+    classifier.continuation = None
+    await pipeline.check(dict(jobs[0], attempt=1))
+    assert await counts(db, t.strikes) == 1
+    async with db.connect() as conn:
+        assert (await conn.execute(select(t.member_states.c.balance))).scalar_one() == 1

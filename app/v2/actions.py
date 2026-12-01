@@ -16,6 +16,7 @@ from app.v2.domain import Denied, Conflict, Policy, now
 from app.v2.llm import RetryLater
 from app.v2.state import current_binding, audit, active_list, plan_action
 from app.v2.controls import flags
+from app.v2.moderation_policy import PROMOTION_RULES
 
 
 def permissions(data):
@@ -28,7 +29,12 @@ def permissions(data):
 
 def warning_text(action, user):
     deleted = action["payload"].get("deletion_notice")
-    if deleted:
+    if (
+        action["payload"].get("policy_rule") in PROMOTION_RULES
+        and not action["actor_id"]
+    ):
+        reason = "по вопросам рекламы или рекрутинга обратитесь к админу группы."
+    elif deleted:
         reason = (
             "сообщение удалено модератором."
             if action["actor_id"]
@@ -154,7 +160,10 @@ class ActionExecutor:
             conn,
             settings,
             "warn",
-            {"deletion_notice": True},
+            {
+                "deletion_notice": True,
+                "policy_rule": action["payload"].get("policy_rule"),
+            },
             f"delete-notice:{action['incident_id']}:{action['object_version']}",
             incident={"id": action["incident_id"], "version": action["object_version"]},
             user_id=action["user_id"],
@@ -271,6 +280,13 @@ class ActionExecutor:
             ):
                 raise Denied("restrict_permission_missing")
             member = await self.bot.get_chat_member(tgchat, tguser) if tguser else None
+            if (
+                not action["actor_id"]
+                and policy.exempt_admins
+                and member
+                and str(member.status) in {"administrator", "creator"}
+            ):
+                return await self.set_state(aid, "cancelled", "target_is_admin")
             if (
                 member
                 and str(member.status) in {"administrator", "creator"}
@@ -437,6 +453,44 @@ class ActionExecutor:
                         t.actions.update()
                         .where(t.actions.c.id == aid)
                         .values(state="cancelled", error="revision_changed")
+                    )
+                    return
+            if not action["actor_id"] and action["user_id"]:
+                # Local list changes share this group lock with operator writes.
+                if await active_list(
+                    conn, t.trust, action["chat_id"], action["user_id"]
+                ) and not await active_list(
+                    conn, t.deny, action["chat_id"], action["user_id"]
+                ):
+                    await conn.execute(
+                        t.actions.update()
+                        .where(t.actions.c.id == aid)
+                        .values(state="cancelled", error="target_is_trusted")
+                    )
+                    return
+            if (
+                not action["actor_id"]
+                and not action["user_id"]
+                and incident
+                and policy.exempt_admins
+            ):
+                principals = (
+                    (
+                        await conn.execute(
+                            select(t.items.c.sender_chat_id).where(
+                                t.items.c.chat_id == action["chat_id"],
+                                t.items.c.incident_key == incident["incident_key"],
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if principals and all(p == tgchat for p in principals):
+                    await conn.execute(
+                        t.actions.update()
+                        .where(t.actions.c.id == aid)
+                        .values(state="cancelled", error="target_is_admin")
                     )
                     return
             if (

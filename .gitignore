@@ -210,10 +210,13 @@ __marimo__/
 /docs/TECHNICAL_SPEC_V2.md
 /docs/PRODUCTION_RUNBOOK.md
 /docs/DESIGN_ATLAS_V2.md
+/docs/PLAN_V210_LOCAL.md
 
 # Production database backups and local analysis data
 /backups/
 /local-data/
+# Temporary local moderation review UI, snapshots and manual annotations
+/tmp-scam-review/
 /antiscam_db_*/
 /.codex-attachments/
 /documentation.md.resolved

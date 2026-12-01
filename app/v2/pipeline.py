@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.v2 import tables as t
 from app.v2.content import extract, normalize
+from app.v2.emoji_text import EmojiText
 from app.v2.domain import Policy, now
 from app.v2.llm import CheckError, RetryLater, PROMPT_VERSION
 from app.v2.message_context import MAX_CONTEXT_TEXT
@@ -42,6 +43,7 @@ async def card(conn, incident, suffix=""):
 class Pipeline:
     def __init__(self, engine, bot, classifier, ocr):
         self.engine, self.bot, self.classifier, self.ocr = engine, bot, classifier, ocr
+        self.emoji_text = EmojiText(bot, ocr)
 
     async def ingest(self, message, update_id):
         if message.from_user and message.from_user.id == self.bot.id:
@@ -193,6 +195,7 @@ class Pipeline:
                         version=version,
                         status="pending",
                         model_label=None,
+                        policy_rule=None,
                         confidence=None,
                         human_label=None,
                         updated_at=now(),
@@ -271,6 +274,7 @@ class Pipeline:
                             t.revisions,
                             t.items.c.telegram_message_id,
                             t.items.c.telegram_date,
+                            t.items.c.sender_chat_id,
                         )
                         .join(
                             t.items,
@@ -316,6 +320,12 @@ class Pipeline:
         # Explicit local deny still takes precedence when resolving lists above.
         if skip == "trusted":
             return await self.finish(inc, version, settings, rows, skip=skip)
+        if (
+            policy.exempt_admins
+            and rows
+            and all(r["sender_chat_id"] == tgchat for r in rows)
+        ):
+            return await self.finish(inc, version, settings, rows, skip="administrator")
         if policy.exempt_admins and telegram_user:
             try:
                 member = await self.bot.get_chat_member(tgchat, telegram_user)
@@ -332,6 +342,8 @@ class Pipeline:
             # Blacklist is explicit local deny, separately recorded from model classification.
             return await self.finish(inc, version, settings, rows, skip="blacklisted")
         own, quoted, links, contexts = [], [], [], []
+        partial, recent = [], []
+        community = policy.moderation_profile == "ua_ch_refugees"
         try:
             for row in rows:
                 content = row["content"]
@@ -345,22 +357,75 @@ class Pipeline:
                             .where(t.revisions.c.id == row["id"])
                             .values(content=content)
                         )
-                    if context["incomplete"]:
+                    if context["incomplete"] and not community:
                         raise CheckError("reply_context_incomplete")
+                    if context["incomplete"]:
+                        partial.append("reply_context_incomplete")
+                if context:
+                    context = dict(context)
+                    changed = False
+                    for text_key, entity_key in (
+                        ("text", "entities"),
+                        ("quote", "quote_entities"),
+                    ):
+                        decoded, unread = await self.emoji_text.resolve(
+                            context.get(text_key, ""), context.get(entity_key, [])
+                        )
+                        if decoded != context.get(text_key, ""):
+                            context["raw_" + text_key] = context[text_key]
+                            context[text_key] = decoded
+                            changed = True
+                        if unread:
+                            partial.append("custom_emoji_unread")
+                            context["incomplete"] = True
+                            changed = True
+                    if changed:
+                        content = {**content, "reply_context": context}
+                        async with self.engine.begin() as conn:
+                            await conn.execute(
+                                t.revisions.update()
+                                .where(t.revisions.c.id == row["id"])
+                                .values(content=content)
+                            )
                 if content.get("unsupported"):
-                    raise CheckError("unsupported_media")
+                    if not community:
+                        raise CheckError("unsupported_media")
+                    partial.append("unsupported_media")
                 ocr = row["ocr_text"]
                 if content.get("image_file_id") and not ocr:
-                    ocr = await self.ocr.extract(
-                        content["image_file_id"], content.get("image_size")
-                    )
+                    try:
+                        ocr = await self.ocr.extract(
+                            content["image_file_id"], content.get("image_size")
+                        )
+                    except CheckError:
+                        if not community:
+                            raise
+                        partial.append("image_unread")
+                        ocr = ""
                     async with self.engine.begin() as conn:
                         await conn.execute(
                             t.revisions.update()
                             .where(t.revisions.c.id == row["id"])
                             .values(ocr_text=ocr)
                         )
-                own.append(normalize(row["text"] + "\n" + ocr))
+                decoded, unread = await self.emoji_text.resolve(
+                    row["text"], content.get("entities", [])
+                )
+                if unread:
+                    partial.append("custom_emoji_unread")
+                if decoded != row["text"] or unread:
+                    content = {
+                        **content,
+                        "decoded_text": decoded,
+                        "custom_emoji_unread": unread,
+                    }
+                    async with self.engine.begin() as conn:
+                        await conn.execute(
+                            t.revisions.update()
+                            .where(t.revisions.c.id == row["id"])
+                            .values(content=content)
+                        )
+                own.append(normalize(decoded + "\n" + ocr))
                 quoted.append(content.get("quoted_context", "") if not context else "")
                 if context or content.get("forwarded"):
                     contexts.append(
@@ -374,6 +439,22 @@ class Pipeline:
                 links.extend(content.get("links", []))
             if not any(s.strip() for s in own) and not links:
                 raise CheckError("no_readable_content")
+            if community:
+                recent = await self.recent_author_messages(inc, rows)
+                # Keep exactly the bounded context used by the model in moderator cards.
+                async with self.engine.begin() as conn:
+                    saved = (
+                        await conn.execute(
+                            select(t.revisions.c.content).where(
+                                t.revisions.c.id == rows[-1]["id"]
+                            )
+                        )
+                    ).scalar_one()
+                    await conn.execute(
+                        t.revisions.update()
+                        .where(t.revisions.c.id == rows[-1]["id"])
+                        .values(content={**saved, "recent_author_messages": recent})
+                    )
             verdict, meta = await self.classifier.classify(
                 inc["chat_id"],
                 f"llm:{job['id']}:{job['attempt']}",
@@ -383,6 +464,14 @@ class Pipeline:
                     "quoted_context": quoted,
                     "publication_context": contexts,
                     "community_context": policy.context,
+                    "moderation_profile": policy.moderation_profile,
+                    "publication_date": rows[-1]["telegram_date"].isoformat(),
+                    "timezone": policy.timezone,
+                    "incomplete_evidence": sorted(set(partial)),
+                    "recent_author_messages": [
+                        {k: r[k] for k in ("message_id", "text", "publication_date")}
+                        for r in recent
+                    ],
                 },
                 policy.daily_budget_usd,
             )
@@ -399,7 +488,100 @@ class Pipeline:
             return await self.finish(
                 inc, version, settings, rows, error="media_or_provider_error"
             )
-        await self.finish(inc, version, settings, rows, verdict=verdict, meta=meta)
+        if partial and verdict.label == "OK":
+            verdict = verdict.model_copy(
+                update={
+                    "label": "REVIEW",
+                    "policy_rule": "unclear",
+                    "continuation_message_id": None,
+                    "reason": "Неполные данные: требуется ручная проверка.",
+                }
+            )
+        await self.finish(
+            inc,
+            version,
+            settings,
+            rows,
+            verdict=verdict,
+            meta=meta,
+            evidence={
+                "incomplete": sorted(set(partial)),
+                "recent_author_messages": recent,
+                "continuation_message_id": verdict.continuation_message_id,
+            },
+        )
+
+    async def recent_author_messages(self, inc, rows):
+        """Only bounded, preceding, unedited messages from this author and group."""
+        if not inc["user_id"] or not rows:
+            return []
+        first = rows[0]
+        async with self.engine.connect() as conn:
+            candidates = (
+                (
+                    await conn.execute(
+                        select(
+                            t.revisions,
+                            t.items.c.telegram_message_id,
+                            t.items.c.telegram_date,
+                            t.incidents.c.id.label("incident_id"),
+                        )
+                        .join(
+                            t.items,
+                            (t.items.c.id == t.revisions.c.item_id)
+                            & (t.items.c.revision == t.revisions.c.revision),
+                        )
+                        .join(
+                            t.incidents,
+                            (t.incidents.c.chat_id == t.items.c.chat_id)
+                            & (t.incidents.c.incident_key == t.items.c.incident_key),
+                        )
+                        .where(
+                            t.items.c.chat_id == inc["chat_id"],
+                            t.items.c.user_id == inc["user_id"],
+                            t.items.c.telegram_message_id
+                            < first["telegram_message_id"],
+                            t.items.c.telegram_date <= first["telegram_date"],
+                            t.items.c.telegram_date
+                            >= first["telegram_date"] - timedelta(seconds=60),
+                            t.items.c.edited_at.is_(None),
+                            t.incidents.c.id != inc["id"],
+                            t.incidents.c.human_label.is_(None),
+                            t.incidents.c.legacy.is_(False),
+                        )
+                        .order_by(t.items.c.telegram_message_id.desc())
+                        .limit(3)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        result = []
+        for r in reversed(candidates):
+            c = r["content"]
+            body = (c.get("decoded_text", r["text"]) + "\n" + r["ocr_text"]).strip()
+            if (
+                not body
+                or len(body) > 600
+                or c.get("unsupported")
+                or c.get("reply_context")
+                or c.get("forwarded")
+                or c.get("custom_emoji_unread")
+                or (c.get("image_file_id") and not r["ocr_text"])
+                or any(e.get("type") == "custom_emoji" for e in c.get("entities", []))
+                and "decoded_text" not in c
+            ):
+                continue
+            result.append(
+                {
+                    "message_id": r["telegram_message_id"],
+                    "text": body,
+                    "publication_date": r["telegram_date"].isoformat(),
+                    "incident_id": str(r["incident_id"]),
+                    "revision_id": str(r["id"]),
+                }
+            )
+        return result
 
     async def restore_local_context(self, inc, tgchat, context):
         """Use only an unedited, already known source in this same work group."""
@@ -438,11 +620,24 @@ class Pipeline:
             )
         if not saved:
             return context
-        full = (saved["text"] + "\n" + saved["ocr_text"]).strip()
+        full = (
+            saved["content"].get("decoded_text", saved["text"])
+            + "\n"
+            + saved["ocr_text"]
+        ).strip()
         quote = context.get("quote", "")
         links = saved["content"].get("links", [])
-        unread = saved["content"].get("unsupported") or (
-            saved["content"].get("image_file_id") and not saved["ocr_text"]
+        unread = (
+            saved["content"].get("unsupported")
+            or (saved["content"].get("image_file_id") and not saved["ocr_text"])
+            or saved["content"].get("custom_emoji_unread")
+            or (
+                any(
+                    e.get("type") == "custom_emoji"
+                    for e in saved["content"].get("entities", [])
+                )
+                and "decoded_text" not in saved["content"]
+            )
         )
         if (
             not full
@@ -456,6 +651,7 @@ class Pipeline:
         return {
             **context,
             "text": full,
+            "entities": [],
             "links": links,
             "coverage": "stored_local",
             "incomplete": False,
@@ -473,7 +669,35 @@ class Pipeline:
         meta=None,
         error=None,
         skip=None,
+        evidence=None,
     ):
+        # Membership can change during OCR/model latency. Do network I/O before locks.
+        if (
+            inc["user_id"]
+            and (verdict or skip == "blacklisted")
+            and Policy.model_validate(settings["policy"]).exempt_admins
+        ):
+            async with self.engine.connect() as conn:
+                tguser = (
+                    await conn.execute(
+                        select(t.users.c.telegram_user_id).where(
+                            t.users.c.id == inc["user_id"]
+                        )
+                    )
+                ).scalar_one()
+                tgchat = (
+                    await conn.execute(
+                        select(t.chats.c.telegram_chat_id).where(
+                            t.chats.c.id == inc["chat_id"]
+                        )
+                    )
+                ).scalar_one()
+            try:
+                membership = await self.bot.get_chat_member(tgchat, tguser)
+                if str(membership.status) in {"administrator", "creator"}:
+                    skip, verdict, error = "administrator", None, None
+            except Exception:
+                error, verdict, skip = "membership_unavailable", None, None
         async with self.engine.begin() as conn:
             # Lock ordering is group -> member -> incident throughout the write services.
             current_settings = (
@@ -508,6 +732,73 @@ class Pipeline:
                 or current_settings["lifecycle"] != "connected"
             )
             policy = Policy.model_validate(current_settings["policy"])
+            if inc["user_id"]:
+                await expire_trust(conn, inc["chat_id"], inc["user_id"])
+                if await active_list(
+                    conn, t.trust, inc["chat_id"], inc["user_id"]
+                ) and not await active_list(
+                    conn, t.deny, inc["chat_id"], inc["user_id"]
+                ):
+                    skip, verdict, error = "trusted", None, None
+            evidence = evidence or {}
+            linked_group = None
+            if verdict and verdict.continuation_message_id is not None:
+                candidate = next(
+                    (
+                        r
+                        for r in evidence.get("recent_author_messages", [])
+                        if r["message_id"] == verdict.continuation_message_id
+                    ),
+                    None,
+                )
+                linked = None
+                if candidate:
+                    linked = (
+                        (
+                            await conn.execute(
+                                select(t.incidents)
+                                .join(
+                                    t.items,
+                                    (t.items.c.chat_id == t.incidents.c.chat_id)
+                                    & (
+                                        t.items.c.incident_key
+                                        == t.incidents.c.incident_key
+                                    ),
+                                )
+                                .join(
+                                    t.revisions,
+                                    (t.revisions.c.item_id == t.items.c.id)
+                                    & (t.revisions.c.revision == t.items.c.revision),
+                                )
+                                .where(
+                                    t.incidents.c.id
+                                    == uuid.UUID(candidate["incident_id"]),
+                                    t.incidents.c.chat_id == inc["chat_id"],
+                                    t.incidents.c.user_id == inc["user_id"],
+                                    t.incidents.c.human_label.is_(None),
+                                    t.items.c.edited_at.is_(None),
+                                    t.revisions.c.id
+                                    == uuid.UUID(candidate["revision_id"]),
+                                )
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                if not linked or (
+                    linked["model_label"] == "SCAM"
+                    and linked["policy_rule"] != verdict.policy_rule
+                ):
+                    verdict = verdict.model_copy(
+                        update={
+                            "label": "REVIEW",
+                            "policy_rule": "unclear",
+                            "continuation_message_id": None,
+                            "reason": "Контекст продолжения изменился или не подтверждён.",
+                        }
+                    )
+                else:
+                    linked_group = linked["strike_group_id"] or linked["id"]
             aged = any(
                 (now() - r["telegram_date"]).total_seconds()
                 > policy.max_action_age_seconds
@@ -531,9 +822,12 @@ class Pipeline:
                 values.update(
                     model_label=verdict.label,
                     category=verdict.category,
+                    policy_rule=verdict.policy_rule,
                     confidence=verdict.confidence,
                     reason=verdict.reason,
                 )
+                if linked_group:
+                    values["strike_group_id"] = linked_group
                 if verdict.label == "SCAM" and (
                     verdict.confidence < policy.confidence_threshold
                     or verdict.category not in policy.categories
@@ -560,6 +854,8 @@ class Pipeline:
                     source="live",
                     label=verdict.label if verdict else None,
                     category=verdict.category if verdict else None,
+                    policy_rule=verdict.policy_rule if verdict else None,
+                    evidence=evidence,
                     confidence=verdict.confidence if verdict else None,
                     reason=error or skip or verdict.reason,
                     error=error,
@@ -594,7 +890,10 @@ class Pipeline:
                         conn,
                         current_settings,
                         "delete",
-                        {"message_id": row["telegram_message_id"]},
+                        {
+                            "message_id": row["telegram_message_id"],
+                            "policy_rule": verdict.policy_rule,
+                        },
                         f"delete:{row['id']}",
                         incident=updated,
                         user_id=inc["user_id"],

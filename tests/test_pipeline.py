@@ -25,6 +25,10 @@ class Classifier:
             category="other",
             confidence=self.confidence,
             reason="Result",
+            policy_rule={"OK": "none", "REVIEW": "unclear", "SCAM": "other"}[
+                self.label
+            ],
+            continuation_message_id=None,
         ), {}
 
 

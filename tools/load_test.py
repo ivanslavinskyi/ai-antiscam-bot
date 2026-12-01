@@ -160,6 +160,8 @@ class FakeClassifier:
             category="other",
             confidence=0.99,
             reason="Synthetic load fixture",
+            policy_rule="other" if label == "SCAM" else "none",
+            continuation_message_id=None,
         ), {}
 
 

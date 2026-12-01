@@ -83,6 +83,17 @@ def reply_context(message):
         "source": source,
         "text": full[:MAX_CONTEXT_TEXT],
         "quote": quoted[:1000],
+        "entities": [
+            e.model_dump(mode="json", exclude_none=True)
+            for e in entities
+            if e.offset + e.length
+            <= len(full[:MAX_CONTEXT_TEXT].encode("utf-16-le")) // 2
+        ],
+        "quote_entities": [
+            e.model_dump(mode="json", exclude_none=True) for e in (quote.entities or [])
+        ]
+        if quote
+        else [],
         "links": [x[:1000] for x in links[:10]],
         "coverage": "full"
         if full.strip()
@@ -99,6 +110,12 @@ def context_lines(content):
     """Same context for initially delivered and reopened moderation cards."""
     context = content.get("reply_context")
     lines = []
+    if content.get("decoded_text"):
+        lines.append("🔤 Распознанные символы: " + content["decoded_text"][:350])
+    if content.get("custom_emoji_unread"):
+        lines.append("ℹ️ Часть текста в кастомных эмодзи не распознана.")
+    for item in content.get("recent_author_messages", []):
+        lines.append("↩️ Предыдущее сообщение того же автора: " + item["text"][:250])
     if content.get("forwarded"):
         title = (content.get("forward_source") or {}).get("title")
         lines.append("📨 Пересланное сообщение" + (": " + title if title else ""))

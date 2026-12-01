@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -54,6 +55,7 @@ class GroupScope:
 
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    moderation_profile: Literal["standard", "ua_ch_refugees"] = "standard"
     auto_whitelist_enabled: bool = True
     auto_whitelist_threshold: int = Field(default=5, ge=1, le=1000)
     confidence_threshold: float = Field(default=0.8, ge=0, le=1)
@@ -86,6 +88,9 @@ class Policy(BaseModel):
 
     @model_validator(mode="after")
     def validate_policy(self):
+        if self.moderation_profile == "ua_ch_refugees":
+            # Existing automatic trust settings and grants remain intact.
+            self.exempt_admins = True
         if not self.warn_at < self.mute_at < self.ban_at:
             raise ValueError("Пороги предупреждения, мута и бана должны возрастать.")
         ZoneInfo(self.timezone)

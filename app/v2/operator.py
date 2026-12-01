@@ -589,6 +589,10 @@ class Operator:
                 member = await lock_member(conn, gid, uid)
                 await expire_trust(conn, gid, uid)
                 member = await lock_member(conn, gid, uid)
+                if await active_list(conn, t.deny, gid, uid):
+                    raise Conflict(
+                        "Импорт содержит участника из блэклиста. Сначала явно снимите блокировку."
+                    )
                 if not await active_list(conn, t.trust, gid, uid):
                     await conn.execute(
                         t.trust.insert().values(
@@ -602,6 +606,16 @@ class Operator:
                         )
                     )
                     changed += 1
+                await conn.execute(
+                    t.actions.update()
+                    .where(
+                        t.actions.c.chat_id == gid,
+                        t.actions.c.user_id == uid,
+                        t.actions.c.actor_id.is_(None),
+                        t.actions.c.state == "planned",
+                    )
+                    .values(state="cancelled", error="target_is_trusted")
+                )
             return {"message": "Добавлено локальных доверий: " + str(changed)}
         incident = None
         if kind in {"label", "retry_check", "restore", "delete"}:
@@ -881,6 +895,11 @@ class Operator:
                 )
             else:
                 table = t.trust if kind == "trust_add" else t.deny
+                opposite = t.deny if kind == "trust_add" else t.trust
+                if await active_list(conn, opposite, gid, uid):
+                    raise Conflict(
+                        "Участник уже в противоположном списке. Сначала явно снимите прежнюю запись."
+                    )
                 await expire_trust(conn, gid, uid)
                 member = await lock_member(conn, gid, uid)
                 await conn.execute(
@@ -904,6 +923,17 @@ class Operator:
                     if kind == "trust_add":
                         values.update(source="manual", cycle=member["cycle"])
                     await conn.execute(table.insert().values(**values))
+                if kind == "trust_add":
+                    await conn.execute(
+                        t.actions.update()
+                        .where(
+                            t.actions.c.chat_id == gid,
+                            t.actions.c.user_id == uid,
+                            t.actions.c.actor_id.is_(None),
+                            t.actions.c.state == "planned",
+                        )
+                        .values(state="cancelled", error="target_is_trusted")
+                    )
             await conn.execute(
                 t.member_states.update()
                 .where(

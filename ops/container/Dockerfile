@@ -33,6 +33,7 @@ COPY ops/*.py ./ops/
 
 ARG APP_REVISION=unknown
 LABEL org.opencontainers.image.title="AntiScam V2" \
+      org.opencontainers.image.version="2.10.0" \
       org.opencontainers.image.revision="${APP_REVISION}"
 USER 10001:10001
 STOPSIGNAL SIGTERM

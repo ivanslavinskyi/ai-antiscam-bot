@@ -7,6 +7,7 @@ from aiogram.types import MessageEntity
 
 from app.v2.presentation import label, person
 from app.v2.domain import Policy
+from app.v2.moderation_policy import RULE_NAMES, PROMOTION_RULES
 from app.v2.message_context import context_lines
 
 
@@ -68,6 +69,8 @@ def incident_text(row, title=None):
         heading = "⚠️ Не удалось проверить сообщение"
     elif row.get("model_label") == "REVIEW":
         heading = "⚠️ Недостаточно контекста для проверки"
+    elif row.get("policy_rule") in PROMOTION_RULES:
+        heading = "🚫 Нарушение правил группы"
     else:
         heading = "⚠️ Обнаружен вероятный скам"
     lines = [
@@ -79,6 +82,14 @@ def incident_text(row, title=None):
     if row.get("created_at"):
         lines.append("🕒 " + card_datetime(row["created_at"], row.get("timezone")))
     lines.append("")
+    if row.get("policy_rule"):
+        lines.append(
+            "Правило: " + RULE_NAMES.get(row["policy_rule"], row["policy_rule"])
+        )
+    if row.get("strike_group_id") and not row.get("active_strike"):
+        lines.append(
+            "Связанное предложение: страйк учитывается один раз за весь случай."
+        )
     for item in row.get("texts", [])[:2]:
         if item.get("text"):
             lines.append(

@@ -6,6 +6,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.dialects.postgresql import insert
 from app.v2 import tables as t
 from app.v2.domain import Policy, Conflict, credit_eligible, now, sanction_for
+from app.v2.moderation_policy import PROMOTION_RULES
 from app.v2.queue import enqueue, emit
 
 
@@ -356,6 +357,22 @@ async def contribute_strike(conn, incident, settings, actor=None):
         return
     gid, uid = incident["chat_id"], incident["user_id"]
     member = await lock_member(conn, gid, uid)
+    group_id = incident.get("strike_group_id") or incident["id"]
+    existing_group = (
+        await conn.execute(
+            select(t.incidents.c.id)
+            .where(
+                t.incidents.c.chat_id == gid,
+                t.incidents.c.user_id == uid,
+                t.incidents.c.active_strike.is_(True),
+                (t.incidents.c.strike_group_id == group_id)
+                | (t.incidents.c.id == group_id),
+            )
+            .limit(1)
+        )
+    ).first()
+    if existing_group:
+        return
     await conn.execute(
         t.strikes.insert().values(
             chat_id=gid,
@@ -381,7 +398,13 @@ async def contribute_strike(conn, incident, settings, actor=None):
     incident["active_strike"] = True
     policy = Policy.model_validate(settings["policy"])
     sanction = sanction_for(balance, policy)
-    if sanction:
+    # Advertising receives its one public notice only after confirmed deletion.
+    deferred_warning = (
+        sanction == "warn"
+        and incident.get("policy_rule") in PROMOTION_RULES
+        and actor is None
+    )
+    if sanction and not deferred_warning:
         await plan_action(
             conn,
             settings,

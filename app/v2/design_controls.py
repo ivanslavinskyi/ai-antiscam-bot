@@ -14,6 +14,10 @@ from app.v2.group_ui import GroupControls
 
 
 PRESETS = {
+    "moderation_profile": [
+        ("Общие правила", "standard"),
+        ("Украинцы в Швейцарии", "ua_ch_refugees"),
+    ],
     "auto_whitelist_threshold": [("3", 3), ("5", 5), ("10", 10)],
     "warn_at": [(str(v), v) for v in (1, 2, 3)],
     "mute_at": [(str(v), v) for v in (2, 3, 4, 5)],
@@ -532,6 +536,11 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
         description = "\n".join(
             SETTINGS[k] + ": " + policy_value(k, values) for k in changes
         )
+        if "moderation_profile" in changes:
+            description += "\nРеклама и рекрутинг запрещены в швейцарском профиле; разрешены подробные очные мероприятия с адресом. Автовайтлист и выданное доверие сохраняются. Старые сообщения автоматически не пересматриваются."
+            return await self.confirmation(
+                scope, "settings", payload, description=description
+            )
         if any(
             changes.get(k) is True and not row["policy"].get(k)
             for k in ("mute_enabled", "ban_enabled", "delete_when_admin_unavailable")
@@ -552,6 +561,11 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
         if row["version"] != version:
             return await self.settings(scope)
         policy = Policy.model_validate(row["policy"]).model_dump()
+        if key == "exempt_admins" and policy["moderation_profile"] == "ua_ch_refugees":
+            return await self.send(
+                scope.admin_chat_id,
+                "В этом профиле администраторы освобождены от автоматических проверок.",
+            )
         if isinstance(policy[key], bool):
             return await self.apply_setting(scope, {key: not policy[key]}, version)
         values = PRESETS.get(key, [])
@@ -573,7 +587,12 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
         prompt = setting_prompt(key).split("\nИзменение применяется")[0]
         await self.panel(
             scope.admin_chat_id,
-            f"⚙️ {row['title']}\n{prompt}\nВыбор сохраняется сразу.",
+            f"⚙️ {row['title']}\n{prompt}\n"
+            + (
+                "Изменение правил потребует подтверждения."
+                if key == "moderation_profile"
+                else "Выбор сохраняется сразу."
+            ),
             keyboard(rows),
         )
 
@@ -592,7 +611,9 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
             scope.admin_chat_id,
             setting_prompt(key).replace(
                 "Изменение применяется после подтверждения.",
-                "Значение сохраняется сразу после проверки.",
+                "Изменение применяется после подтверждения."
+                if key == "moderation_profile"
+                else "Значение сохраняется сразу после проверки.",
             ),
             keyboard([[("Отмена", f"v:settings:{scope.chat_id}:0")]]),
         )
