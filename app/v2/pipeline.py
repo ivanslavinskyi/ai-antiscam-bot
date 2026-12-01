@@ -1,7 +1,7 @@
 import hashlib
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -51,6 +51,10 @@ class Pipeline:
         content = extract(message)
         if not (content["own"] or content["image_file_id"] or content["unsupported"]):
             return
+        # aiogram preserves wire edit_date integers in its datetime/int union.
+        edited_at = message.edit_date
+        if isinstance(edited_at, int):
+            edited_at = datetime.fromtimestamp(edited_at, timezone.utc)
         async with self.engine.begin() as conn:
             settings = (
                 (
@@ -137,7 +141,7 @@ class Pipeline:
                 await conn.execute(
                     t.items.update()
                     .where(t.items.c.id == iid)
-                    .values(revision=revision, edited_at=message.edit_date or now())
+                    .values(revision=revision, edited_at=edited_at or now())
                 )
             else:
                 iid, revision = uuid.uuid4(), 1
@@ -155,7 +159,7 @@ class Pipeline:
                         media_group_id=message.media_group_id,
                         incident_key=key,
                         telegram_date=message.date,
-                        edited_at=message.edit_date,
+                        edited_at=edited_at,
                     )
                 )
             rid = uuid.uuid4()

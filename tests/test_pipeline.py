@@ -1,7 +1,9 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from aiogram.types import Update
 from sqlalchemy import select, func
 
 from app.v2 import tables as t
@@ -111,6 +113,26 @@ async def test_album_and_edits_one_incident_one_strike(db, bot):
     assert await counts(db, t.strikes) == 1
     async with db.connect() as conn:
         assert (await conn.execute(select(t.member_states.c.balance))).scalar_one() == 1
+
+
+@pytest.mark.parametrize("original_received", [False, True])
+async def test_telegram_integer_edit_date_is_persisted(db, bot, original_received):
+    pipeline = Pipeline(db, bot, Classifier(), OCR())
+    if original_received:
+        await pipeline.ingest(message(1, text="Original"), 1)
+    stamp = 1796143051
+    payload = message(1, text="Edited").model_dump(mode="json", exclude_none=True)
+    payload["edit_date"] = stamp
+    update = Update.model_validate({"update_id": 2, "edited_message": payload})
+    await pipeline.ingest(update.edited_message, update.update_id)
+    await check_all(db, pipeline)
+    async with db.connect() as conn:
+        item = (await conn.execute(select(t.items))).mappings().one()
+        assert item["edited_at"] == datetime.fromtimestamp(stamp, timezone.utc)
+        assert item["revision"] == (2 if original_received else 1)
+        assert (
+            await conn.execute(select(t.incidents.c.model_label))
+        ).scalar_one() == "OK"
 
 
 async def test_stale_model_result_does_not_sanction_edit(db, bot):
