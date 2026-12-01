@@ -44,3 +44,7 @@ ruff format --check app/v2 app/main.py migrations tests tools ops
 - [Moderator guide](docs/MODERATOR_GUIDE.md)
 - [Development and migrations](docs/DEVELOPMENT.md)
 - [Operations and backups](ops/README.md)
+
+## License
+
+[MIT](LICENSE) — Copyright (c) 2026 Ivan Slavinskyi.

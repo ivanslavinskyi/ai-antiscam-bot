@@ -13,6 +13,7 @@ from app.v2.llm import PROMPT_VERSION
 
 def package(root, output):
     names = {
+        "LICENSE",
         "requirements.txt",
         "requirements-dev.txt",
         "constraints.txt",

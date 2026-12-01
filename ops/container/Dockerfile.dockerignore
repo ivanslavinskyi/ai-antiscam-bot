@@ -1,5 +1,6 @@
 # Allowlist: secrets, database dumps, .git and local-data never enter the context.
 **
+!LICENSE
 !requirements.txt
 !constraints.txt
 !alembic.ini

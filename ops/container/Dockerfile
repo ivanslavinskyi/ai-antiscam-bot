@@ -28,11 +28,12 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/python -m pip check
 COPY app/ ./app/
 COPY migrations/ ./migrations/
-COPY alembic.ini ./
+COPY alembic.ini LICENSE ./
 COPY ops/*.py ./ops/
 
 ARG APP_REVISION=unknown
 LABEL org.opencontainers.image.title="AntiScam V2" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="2.10.0" \
       org.opencontainers.image.revision="${APP_REVISION}"
 USER 10001:10001
