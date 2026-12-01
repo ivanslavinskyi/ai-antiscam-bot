@@ -1,72 +1,54 @@
-# V2.10.0 — правила сообщества и рекламные публикации
+# V2.10.0 release notes
 
-Новый профиль `ua_ch_refugees` запрещает рекламу, включая бесплатные промопредложения, рекламные отзывы, VPN, вакансии и оплачиваемые разовые задания. Исключение: конкретное очное мероприятие в Швейцарии с программой, датой/расписанием, временем и адресом. Платное участие разрешено; смешанное объявление не освобождает вакансии или иные запрещённые предложения.
+V2.10 adds an optional community policy for Ukrainian refugees in Switzerland, structured rule identifiers, and bounded context for fragmented offers.
 
-Профиль выбирается для отдельной группы: **Настройки → Дополнительно → Правила сообщества → Украинцы в Швейцарии**, затем подтверждение. Существующие группы сохраняют профиль `standard`, пока управляющий явно не выберет новый. Изменение версии приложения само по себе не активирует новые правила на других группах. В новом профиле администраторы всегда освобождены от автоматической проверки.
+| Component | Version |
+| --- | --- |
+| Application | `2.10.0` |
+| Prompt | `antiscam-v2.10-community-policy` |
+| Alembic schema | `0008_community_policy` |
 
-Автовайтлист работает по прежним настройкам: пять подходящих сообщений по умолчанию, настраиваемый порог, прежние циклы/истечение/отзыв. Включение профиля не отключает автовайтлист и не отзывает существующие выдачи. Действующий whitelist освобождает автора от дальнейших проверок, включая рекламу. Согласование отдельной публикации через текст сообщения не выдаёт whitelist.
+## Community policy
 
-## Исполнение и контекст
+The `ua_ch_refugees` profile prohibits advertising, commercial services, private sales, VPN promotion, promotional testimonials, vacancies, recruitment, and paid tasks. Free trials and forwarded promotional replies are included. Existing phishing, investment-scam, crypto-trading, and prohibited-goods rules remain in effect.
 
-- Для `advertising` и `recruitment` после подтверждённого удаления отправляется одно уведомление на ревизию публикации с Telegram-упоминанием автора: «по вопросам рекламы или рекрутинга обратитесь к админу группы». Альбом не создаёт уведомление на каждую фотографию. Неизвестный результат удаления не считается успехом и не вызывает это уведомление.
-- Стандартный баланс и пороги санкций сохраняются. При текущих настройках: предупреждение на первом страйке, мут на 24 часа на четвёртом, бан на пятом. Уведомление об удалении рекламы приходит при каждом нарушении и не добавляет отдельный страйк.
-- `policy_rule` хранится отдельно от свободного объяснения в `checks` и `incidents`. Категории, модель и порог уверенности не меняются. Правила более серьёзных нарушений (фишинг и т. п.) имеют собственное уведомление.
-- Администраторы и сообщения от имени самой рабочей группы пропускаются. Произвольный канал не считается администратором. Доверие и статус администратора перепроверяются после классификации и перед автоматическими действиями. Выдача ручного/импортированного доверия отменяет ожидающие автоматические действия. Уже выполненные действия и накопленные страйки не отменяются автоматически.
-- Нельзя добавить человека в противоположный список, пока активна прежняя запись. Импорт доверия с участником из blacklist отклоняется транзакционно. Исторические конфликты не переписываются: для них сохраняется приоритет blacklist.
-- В новом профиле передаётся максимум три предшествующих коротких сообщения того же автора/группы за 60 секунд. Чужие, будущие, отредактированные и неполные сообщения не используются. Модель должна явно связать продолжение с ID из переданного контекста; сервер перепроверяет источник. За связанное предложение начисляется один страйк, включая обратный порядок завершения проверок. Каждый самостоятельный оффер остаётся отдельным нарушением. Прошлые сообщения не удаляются задним числом на основании нового контекста.
-- Для custom emoji восстанавливаются читаемые Unicode alt-символы и однозначно распознанные символы статических изображений. Есть ограничение времени, объёма и кэш. Нечитаемые плотные последовательности помечаются неполными; произвольный анимированный TGS/WebM не декодируется в этой версии. Поддержка всех видов Telegram-медиа не заявляется.
-- В новом профиле доступный текст может доказать нарушение при неполном источнике/медиа. Неполный ввод никогда не превращается в автоматический OK или кредит доверия. Если смысл зависит от отсутствующих данных, результат REVIEW. Ошибка провайдера остаётся ошибкой.
+The exception is a concrete in-person Swiss event with a program, date or schedule, time, and a Swiss street address with number and locality. Paid attendance is allowed. The exception does not cover unrelated prohibited offers in the same message. Genuine jobseekers, ordinary questions, warnings, and noncommercial mutual help remain protected.
 
-## Схема и обновление
+Select the profile separately for each group through **Settings → Advanced → Community rules**, then confirm. Upgrading the schema alone does not activate it; existing groups default to `standard`. The [moderator guide](MODERATOR_GUIDE.md) describes daily use.
 
-Версия приложения `2.10.0`, промпт `antiscam-v2.10-community-policy`, Alembic head `0008_community_policy`. Миграция добавляет nullable `incidents.policy_rule`, `incidents.strike_group_id`, `checks.policy_rule`, JSONB `checks.evidence` и индекс связи страйков. Данные, списки, балансы и настройки существующих групп не переписываются.
+Automatic whitelisting is preserved, including its configured threshold, existing grants, expiry, and revocation cycles. Administrators are always exempt in the new profile, as are posts on behalf of the working group itself and whitelisted authors. Unrelated channels do not inherit that exemption.
 
-Порядок выпуска для установленного экземпляра:
+## Moderation changes
 
-1. Подготовить и проверить новый образ из архива с `RELEASE_MANIFEST.json`. Зафиксировать его digest, прежний digest, установленный compose и preupdate backup. Не повторять bootstrap ролей, импорт legacy или первоначальное подключение.
-2. В согласованное окно остановить **только** службу `antiscam-v2.service`, чтобы не оставлять старый receiver рядом с новой схемой. Базу и посторонние проекты не останавливать. Применить `alembic upgrade head` новым образом с ролью migrator и существующим отдельным migration env. У миграции должен быть ограниченный `lock_timeout`; при невозможности получить блокировку остановить обновление, не убивать чужие запросы.
-3. Закрепить новый image digest в compose именно приложения `antiscam-v2-app`, запустить `antiscam-v2.service`. Проверить готовность, свежий heartbeat, единственный receiver, очередь и приём новых событий. Не запускать второй процесс с тем же Telegram-токеном. Старые сообщения не переоцениваются автоматически.
-4. Выбрать новый профиль только для целевой группы в админском интерфейсе. Сверить сохранённые автовайтлист, пороги, категории действий и режим. Для первоначального наблюдения можно использовать существующий режим observe; переключение на auto — отдельное операторское действие.
+- Confirmed deletion for `advertising` or `recruitment` triggers one notice per publication revision, mentioning the author and directing them to the group administrator. The existing strike/mute/ban escalation remains; the notice does not add a strike. Unknown deletion outcomes do not trigger it.
+- `policy_rule` records the applicable rule separately from the free-text explanation. Existing category controls and confidence thresholds remain in use.
+- Trust and administrator status are rechecked after classification and before automatic actions. Manual or imported trust cancels pending automatic actions. Existing sanctions and strikes are not silently reversed.
+- An active whitelist or blacklist entry must be resolved before adding its opposite. Trust imports containing blacklisted members are rejected transactionally; historical conflicts retain blacklist priority.
+- The new profile can use up to three preceding short, unedited, complete messages from the same author and group within 60 seconds. A continuation must reference a supplied message ID and pass server-side validation. A linked offer earns one strike even when checks finish out of order; independent offers remain separate. Earlier messages are not retrospectively deleted based on this context.
+- Custom emoji processing recovers readable Unicode alternatives and unambiguous characters from static images, with caching and resource limits. Dense unreadable sequences make input incomplete. Arbitrary animated TGS/WebM content is not decoded.
+- In the new profile, visible content can establish a violation even when other input is incomplete. Incomplete input never produces an automatic OK verdict or trust credit; cases depending on missing content become REVIEW. Provider failures remain errors.
 
-Процедура требует короткого перезапуска приложения; бесшовное обновление без паузы не обещается. До выпуска разработка, тесты и миграционная репетиция выполняются локально, production продолжает работать.
+## Upgrade and rollback
 
-## Возврат
+The additive migration introduces `incidents.policy_rule`, `incidents.strike_group_id`, `checks.policy_rule`, `checks.evidence`, and an index for linked strikes. It does not rewrite existing policies, trust lists, balances, or historical data.
 
-Для немедленного отката новых правил выбрать `standard` либо режим observe/paused в целевой группе. Это сохраняет V2.10 и её данные. Смена профиля не отменяет уже выполненные санкции; их просматривает модератор.
+For an existing V2 installation:
 
-Прямой запуск старого V2.9-образа с head `0008` **несовместим**: старый startup требует `0007`, а старая Policy не принимает `moderation_profile`. Нельзя просто вернуть прежний image pin или восстановить старый дамп поверх текущей БД. Полный возврат к старому коду требует заранее проверенного совместимого rollback-образа, который принимает расширенную схему и новые настройки, либо отдельного плана сохранения всех записей после обновления. Additive-колонки не удалять. Legacy-сервис не запускать.
+1. Build and verify a release image. Record the new and previous image IDs, preserve the installed deployment configuration, and take a verified pre-update backup. Prepare a compatible rollback image before switching.
+2. Stop only the application's receiver/workers. Keep the database and unrelated services running. Apply `alembic upgrade head` with the existing migration role and explicit migration configuration, using a bounded lock timeout. Do not repeat the initial import or role bootstrap.
+3. Check schema readiness, bot identity, and Telegram permissions using the new image. Pin its image ID and start a single receiver. Verify heartbeat, queue health, and incoming event processing.
+4. Explicitly enable the new profile for the intended group. Confirm its mode, automatic whitelisting, threshold, exemptions, and sanctions. Historical messages are not automatically reclassified.
 
-## Проверки и оценка модели
+See [development and migrations](DEVELOPMENT.md#database-setup-and-migrations) and the [container guide](../ops/container/README.md) for supporting commands. Deployment requires a brief application restart.
 
-`tests/test_community_policy.py` проверяет сохранение автовайтлиста, исключения, гонки смены статуса, уведомления/санкции, неполные данные, связь частей предложения и границы контекста. Тесты провайдера используют заглушки. `tests/fixtures/community_policy.json` содержит синтетические пограничные примеры; это спецификация для оценки модели, а не результат её запуска.
+To stop applying the new policy while keeping V2.10, select `standard`, Observe, or Paused for the group. This does not undo completed sanctions.
 
-Для локальной подготовки размеченных примеров:
+**The original V2.9 image is incompatible with schema 0008:** its startup check requires schema 0007, and its policy model rejects `moderation_profile`. Reverting application code requires a tested compatibility image that accepts the new schema and policy field. Keep the additive columns and all newer records; do not overwrite the live database with an old dump or restart legacy handlers.
 
-```powershell
-python -m tools.prepare_community_eval tmp-scam-review/dataset.json tmp-scam-review/annotations.sqlite local-data/v210/manual-evaluation.jsonl
-```
+## Validation and limitations
 
-Инструмент читает SQLite в режиме read-only, не читает `.env`, не вызывает Telegram/OpenAI и отказывается перезаписывать выходной файл. Исходники и результаты остаются вне Git. Выборка используется для настройки; её нельзя выдавать за независимый holdout. Неразмеченные записи не считаются NOT_SCAM. Нужны отдельные отрицательные примеры и группировка похожих шаблонов.
+Release validation passed 266 tests on Linux with PostgreSQL 17.12; Windows passed 243 tests with 23 platform skips. Lint, formatting, dependency checks, and GitHub CI passed. Migration rehearsal and deployment verification preserved the original fields and rows of all 37 application tables.
 
-Платный прогон новой модели/промпта не входит в офлайн-проверки; до него не заявляются recall/FPR или гарантированное устранение пропусков. Наблюдение после выпуска не заменяется локальными тестами.
+`tests/test_community_policy.py` covers trust preservation, exemptions, status-change races, notices, sanctions, incomplete input, linked offers, and context boundaries. Provider tests use mocks. `tests/fixtures/community_policy.json` contains synthetic policy examples, not measured model results.
 
-Проверено 1 декабря 2026:
-
-- Windows / Python 3.12 / отдельная PostgreSQL 17.9 с ICU: **243 passed, 23 platform skips**.
-- Linux-контейнер / Python 3.12 / PostgreSQL 17.12: **266 passed**, без пропусков; включая native OCR и проверки прав/контейнерного управления. Тестовая сеть изолирована, production credentials отсутствуют.
-- Миграция скачанного production-снимка в новой локальной rehearsal-БД: `0007 → 0008`, исходные поля и строки всех **37 таблиц**, кроме служебной Alembic version, идентичны по хэшам до/после. Балансы, trust и group settings не менялись.
-- `ruff check`, `ruff format --check`, `pip check`, `git diff --check` прошли.
-- Подготовлены 120 ручных меток (119 SCAM, 1 NOT_SCAM) для отдельного сравнения и 30 синтетических пограничных примеров. Это не измерение качества нового промпта.
-- Runtime-образ собран и проверен локально; затем выполнен описанный ниже production-выпуск.
-
-## Production-выпуск 1 декабря 2026
-
-- Код: `d39b39dc3504b9b731c25276fed28632c18f292b`, GitHub CI `V2 checks` успешен.
-- MainServer: `antiscam-v2.service`, образ `antiscam-v2:2.10.0-d39b39d`, config ID `sha256:fecf616c68768bca59533cc14dac41c5dbc8bc45d3af2442916eac164e282aee`. Receiver запущен в **13:21:19 UTC / 14:21:19 Europe/Zurich**.
-- Образ использует прежний production runtime с неизменными зависимостями; 68 файлов приложения, миграций и operations совпали по SHA256 с Git-архивом коммита. Источник: `source-d39b39d.tar.gz`, SHA256 `82bdf8e7725cb42aba5f95345c1d67e7dd53f8371422246ffb8885a9fcaf31dd`.
-- Предварительная копия: `preupdate-20261201T132007Z.dump`, 16357149 байт, вне ежедневной ротации. SHA256 проверен по манифесту. После остановки приложения сверены хэши всех исходных полей/строк 37 таблиц до/после миграции: идентичны.
-- По явному разрешению владельца новым профилем активирована только целевая группа: `ua_ch_refugees`, policy version 48, прежний режим auto, автовайтлист включён с порогом 5. Остальные поля политики и настройки других групп не изменены. Активация записана в `audit_events`.
-- Проверки готовности БД/Telegram и независимый health успешны, heartbeat свежий, новые ошибки отсутствуют. На первой проверке после старта новых LLM-проверок ещё не было; это подтверждение работоспособности процесса, а не измерение качества модели. Исторические dead jobs (515) и failed actions (7) сохранены без повторного исполнения.
-- Сервис БД, контейнер БД и остальные проекты не перезапускались. Backup/health timers восстановлены.
-
-Приватные отчёты, первоначальная политика, исходный compose и скрипт отката находятся только на сервере: `/opt/antiscam-bot/releases/v2.10.0-d39b39d` (root-only). Совместимый rollback-образ: `sha256:9ed21fea6ef63d1063dbd2cada7f92703f466bf293dd8b5fc5a63efd9406fb4a`. Его готовность проверена до и после миграции. Для этого конкретного выпуска `python3 release_remote.py rollback` из указанного каталога останавливает единственный receiver, восстанавливает исходную политику целевой группы с новой версией, отменяет оставшиеся planned actions и запускает совместимый прежний код. Он сохраняет актуальную БД и additive-поля; уже выполненные санкции автоматически не отменяет. Не повторять `deploy`/`precheck` как универсальное обновление.
+No independent live model-quality benchmark was completed for this release. Do not infer recall or false-positive rates from the automated tests, deployment health, or tuning examples. See [model evaluation](DEVELOPMENT.md#load-and-model-evaluation) for the evaluation workflow. Keep deployment-specific records and raw evaluation data outside the public repository.

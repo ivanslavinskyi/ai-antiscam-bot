@@ -212,6 +212,13 @@ __marimo__/
 /docs/DESIGN_ATLAS_V2.md
 /docs/PLAN_V210_LOCAL.md
 
+# Retired internal reports (archived under local-data/docs-archive)
+/docs/AUDIT_2026-11-14.md
+/docs/IMPLEMENTATION_STATUS.md
+/docs/PROMPT_AUDIT_2026-11-17.md
+/docs/PROMPT_V29_VALIDATION.md
+/docs/TELEGRAM_ACCEPTANCE.md
+
 # Production database backups and local analysis data
 /backups/
 /local-data/

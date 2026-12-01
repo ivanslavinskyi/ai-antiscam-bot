@@ -1,74 +1,76 @@
-# Работа с антискам-ботом V2
+# Moderator guide
 
-Дополнение V2.10 от 1 декабря 2026 подготовлено локально; установка на прод выполняется отдельно.
+Use the bot's private chat to connect groups and the admin group to moderate messages. Menu names below are English descriptions of the current Russian-language interface.
 
-В **Настройки → Дополнительно → Правила сообщества** можно выбрать профиль «Украинцы в Швейцарии». Он запрещает рекламу (включая бесплатные предложения, VPN, отзывы с рекламным источником и частные продажи), вакансии и оплачиваемые задания. Разрешены конкретные очные мероприятия в Швейцарии с программой, датой/расписанием, временем и адресом. Соискатели, обычные вопросы, предупреждения и некоммерческая взаимопомощь защищены.
+## Getting started
 
-Автовайтлист, его порог и действующие выдачи сохраняются. Администраторы и участники whitelist не проверяются. Разрешённое мероприятие не даёт автору особого разрешения на другие объявления. После удаления рекламы/рекрутинга бот упоминает автора и направляет к администратору; стандартные страйки, мут и бан сохраняются. Подробнее: [изменения V2.10](RELEASE_V210.md).
+Send `/start` privately to the bot and choose **Connect group**. Select the working group and admin group, review the settings, and submit the request. Requests from ordinary administrators require the bot owner's approval. An expired selection can be repeated without losing the request.
 
-## Где работать
+The owner can use **Connect with other people** to choose a manager and group approvers. Personal invitation links must go to the intended recipients; selecting a person does not grant permissions. The fallback selector accepts numeric group IDs and still checks membership and bot permissions. `/start` cancels input.
 
-В личке с ботом `/start` открывает меню владельца или администратора. Новая пара подключается кнопкой «🔗 Подключить группу»: выбрать рабочую и админскую группы, проверить настройки, отправить заявку. Для обычного администратора подключение разрешает владелец бота. Ожидание решения не удаляет заявку; истёкший выбор группы можно повторить. В рабочую группу команды отправлять не нужно.
+Send `/as` in the admin group to open pending cases, history, members, trust lists, and settings. Cards from all linked working groups share the feed; each action applies to the group named on its card. Use separate admin groups when moderators should not see the same cases.
 
-Владелец может открыть «👥 Подключение с другими людьми». Выберите роль — управляющий, подтверждающий рабочей или админской группы — и выберите человека кнопкой Telegram либо вставьте его числовой ID. Можно прислать сразу три ID через пробел в указанном порядке. Затем проверьте людей и нажмите «Продолжить с этими людьми». Для других подтверждающих появятся персональные ссылки: перешлите каждую нужному человеку. Выбор человека не выдаёт ему права автоматически.
+## Reviewing a case
 
-Для ручного ввода ID группы владелец открывает «Резервный выбор» соответствующей группы в личном мастере и вставляет отрицательный числовой ID. Проверка прав бота и подтверждающего обязательна. ID участника положительный; ID группы отрицательный. `/start` отменяет ввод.
+A case card shows the group, author, content, reason, model confidence, and known action results. Confidence is not a measured probability of fraud. Times use the working group's time zone. Hidden authors and channel posts do not receive an invented personal identity.
 
-«Бюджеты и расходы → Общий дневной лимит» доступны только владельцу в личке. Можно выбрать сумму кнопкой или ввести число, в том числе с запятой. Сохранение требует подтверждения. Значение хранится в БД, действует без перезапуска и дополняет лимиты групп; расход и резервы текущего дня не сбрасываются. «Без общего лимита» сохраняет отдельные лимиты групп. При снижении ниже уже накопленного расхода новые проверки модели ждут доступного бюджета; уже отправленные запросы могут завершиться. Пока значение не сохранено через панель, используется лимит из конфигурации.
+| Action | Effect |
+| --- | --- |
+| **Not scam** | Saves the decision and removes this case's strike contribution. Existing bans and mutes require a separate action. |
+| **Scam** | Saves the verdict and requests confirmation when a new deletion and strike are needed. Repeating the action does not add a duplicate strike. |
+| **Ban / Mute** | Shows the person and group for confirmation, then records Telegram's result. |
+| **Whitelist** | Grants permanent trust in this group. It does not clear strikes or lift bans/mutes; an active blacklist entry must be resolved first. |
+| **Delete** | Deletes the publication without changing its label or trust status. |
+| **Details** | Opens the profile, full text/OCR, images, decision history, recheck, and correction actions. |
 
-В админке `/as` открывает общую панель: неразобранные, история, участники, вайтлист, группы и настройки, дополнительные функции. Лента содержит карточки всех связанных рабочих групп. Действие всегда относится к группе, указанной на карточке. Если всем участникам админки нельзя видеть одни и те же карточки, используйте разные админские группы: скрыть отдельное сообщение внутри общего Telegram-чата невозможно.
+Use **Change decision** to correct a label. An unknown Telegram result requires reconciliation before another punishment. Old cards and confirmations cannot bypass changes to roles, group bindings, or object versions.
 
-## Карточка скама
+Deletion notices appear only after confirmed deletion. They mention the author when Telegram provides a personal identity; albums and retries do not create a notice for every part. Notice expiry is configurable.
 
-Дата и время показаны в часовом поясе рабочей группы: например, «🕒 14 ноября 2026, 17:25». Формат одинаков для ленты и карточки из истории; летнее время учитывается автоматически. При смене пояса уже отправленная карточка получит новое отображение при её следующем обновлении или повторном открытии.
+## Trust and member lists
 
-В рабочей группе предупреждение содержит кликабельное имя автора, даже если у него нет username. После ручного удаления бот пишет «⚠️ Имя, сообщение удалено модератором». В боевом режиме предупреждения также адресованы автору. Уведомление об удалении появляется только после подтверждённого результата Telegram; повторная обработка и части альбома не создают отдельные копии. Срок удаления уведомления задаётся в настройках группы. Для скрытого автора или сообщения от имени канала личное упоминание недоступно.
+Find a member by name or username, select them from the member list, or open their case card. Forwarded messages identify the author only when Telegram exposes that information. Numeric IDs are an optional fallback.
 
-Первая строка — «⚠️ Обнаружен вероятный скам». Затем группа, имя автора с копируемым Telegram ID в скобках, текст, причина, уверенность модели и известные результаты действий. Оценка уверенности не является измеренной вероятностью мошенничества. Для канала или скрытого автора бот не придумывает человеческий ID.
+Profiles provide trust, restrictions, history, and additional actions such as temporary trust, blacklist, and strike reset. A new trust grant does not automatically shorten an existing grant. Opposing list entries must be resolved explicitly; importing trust for a blacklisted member is rejected. Historical list conflicts retain blacklist priority.
 
-- «✅ Не скам» — сразу сохранить решение и убрать вклад именно этого нового случая. Уже выполненные бан/мут остаются; их снимают отдельно.
-- «🚫 Скам» — сохранить вердикт; если нужно новое удаление и страйк, сначала показать план и короткое подтверждение. Повтор не даёт второй страйк.
-- «🔨 Бан» / «🔇 Мут на 24 ч» — одно подтверждение с человеком и группой. Результат отражается после ответа Telegram.
-- «🤍 Вайтлист» — сразу бессрочное доверие только в этой группе, без выбора причины. Бан, мут, блэклист и страйки не снимаются.
-- «🗑 Удалить» — удалить конкретную публикацию, не меняя её оценку или доверие.
-- «🔎 Подробнее» — профиль, полный текст/OCR, изображения, история решения, повторная проверка и доступные действия исправления.
+Automatic whitelisting is enabled by default after **five eligible publications in the same group**, with a configurable threshold. A complete safe model verdict or a human **Not scam** decision can earn credit. Errors, duplicate processing, and messages in other groups do not. Incomplete input cannot earn automatic trust credit. Reaching the threshold creates a trust card once.
 
-После решения доступно «↩️ Изменить решение». После известного ограничения появляются разбан/снятие мута. Неизвестный результат требует проверки состояния, а не повторного наказания. Старая карточка или подтверждение не обходят смену роли, привязки и версии объекта.
+Revoking or expiring trust starts a new cycle. Old publications and their edits cannot restore the previous progress. Changing the threshold or disabling automatic whitelisting does not revoke existing trust or grant it in bulk from history. Whitelisted authors are exempt from further automatic content checks, including advertising checks.
 
-## Участники и доверие
+## Modes and settings
 
-Участника выбирают кнопкой из списка, ищут по имени/username или открывают из карточки. Пересылка работает, если Telegram раскрывает автора. При скрытом авторе используйте историю и список; бот не угадывает человека по имени. ID — дополнительный способ, а не обязательный шаг.
+| Mode | Behavior |
+| --- | --- |
+| **Observe** | Checks messages and sends cards without automatic penalties. Trust progress remains active. |
+| **Auto** | Applies the configured rules after confirmation and permission checks. |
+| **Paused** | Stops new checks and automatic moderation while retaining history and restrictions. Resume starts in Observe mode. |
 
-В профиле находятся вайтлист, бан, мут, история и дополнительные действия. В дополнительных действиях — доверие на 7/30 дней, другие сроки мута, блэклист и сброс страйков. Уже действующее доверие не сокращается автоматически новой выдачей.
+Group settings contain the trust threshold, administrator exemption, sanctions, notices, and advanced options. Enabling automatic bans or mutes requires confirmation. Scam and automatic trust cards do not wait for quiet hours.
 
-Автовайтлист по умолчанию включён после пяти подходящих публикаций в конкретной группе. Безопасная проверка или ручное «Не скам» дают кредит; ошибка, повтор и сообщения другой группы — нет. Достижение порога отправляет отдельную карточку доверия в общую ленту. Повторная обработка не дублирует выдачу. Снять доверие можно прямо из карточки; старая карточка не отзывает более новую выдачу.
+The owner manages budgets in the private **Budgets and expenses** menu. The global daily limit supplements group limits and takes effect without a restart. Lowering it does not reset spending or reservations; new model checks wait when the available budget is exhausted. In-flight requests may still finish.
 
-Снятие или истечение доверия начинает новый цикл. Старые публикации и их правки не возвращают прежний прогресс. Изменение порога не отзывает уже выданное доверие и не запускает массовую выдачу по истории.
+## Swiss community profile
 
-## Настройки и режим
+Under **Settings → Advanced → Community rules**, select **Ukrainians in Switzerland** (`ua_ch_refugees`) and confirm. This profile is intended for a Ukrainian refugee community in Switzerland.
 
-Первой показана кнопка режима. «👁 Наблюдение» проверяет сообщения и присылает карточки без автоматических наказаний; прогресс доверия работает. «🛡 Боевой» включает действующие правила после показа плана и проверки прав. «⏸ Пауза» останавливает новые проверки и автоматику, сохраняя историю и ограничения. Возобновление начинается с наблюдения.
+It prohibits commercial services, product and service advertising, private sales, promotional recommendations, VPN promotion, recruitment, vacancies, and paid tasks. Free trials and promotional forwarded replies are included. Here, SCAM denotes a moderation-policy violation, not necessarily criminal fraud.
 
-Обычные переключатели и готовые значения сохраняются сразу. Автовайтлист, порог и проверка администраторов находятся на первом экране; наказания, уведомления и редкие параметры вынесены отдельно. Включение автоматического мута/бана требует короткого подтверждения. Карточки скама и автоматического доверия не ждут окончания тихих часов. Деньги и бюджеты находятся только в личной панели владельца.
+The exception is a concrete in-person Swiss event with a program, date or schedule, time, and a Swiss address including street, number, and locality. Paid attendance is allowed. Adding an event to an otherwise prohibited advertisement does not exempt the rest of the offer. Genuine jobseekers, ordinary questions, warnings, and noncommercial mutual help remain protected.
 
-## Команда и подключение
+After confirmed deletion of advertising or recruitment, the bot mentions the author and directs them to the group administrator. The existing escalation applies: by default, a warning at one strike, a 24-hour mute at four, and a ban at five. The notice itself does not add a strike.
 
-Управляющий выбирает человека из известных участников админки и назначает роль кнопкой. Если человека нет, приглашение в личку бота регистрирует кандидата; роль оно само не выдаёт. Кандидат должен состоять в админке. Роли действуют только для выбранной рабочей группы. Отзыв роли не удаляет человека из Telegram.
+Administrators, posts on behalf of the working group itself, and whitelisted members are exempt. An unrelated channel is not automatically exempt. The profile preserves automatic whitelisting, its threshold, and existing trust. See [V2.10 release notes](RELEASE_V210.md) for context limits and media handling.
 
-Управляющий может поставить группу на паузу или кнопкой отправить владельцу запрос на смену админки, управляющего либо отключение. Владелец видит сохраняемый список запросов. Закрытие запроса не заменяет выполнение соответствующего действия.
+## Roles, transfers, and corrections
 
-При переносе старая связка работает до подтверждённой доставки карточки в новую админку. После переноса включается наблюдение, старые управляющие кнопки перестают действовать. Отключение сохраняет историю, списки и ограничения. Повторное подключение использует ту же группу и данные.
+Managers assign group-specific roles to known admin-group members. An invitation registers a candidate but does not grant a role. Revoking a role does not remove the person from Telegram.
 
-## История и исправления
+Managers can pause a group or request an admin-group transfer, manager change, or disconnection from the owner. Closing a request does not perform the requested change. During a transfer, the existing binding remains active until the new admin card is confirmed delivered. The new binding starts in Observe mode; old control buttons stop working. Disconnecting preserves history, lists, and restrictions.
 
-Общая история поддерживает поиск по тексту, имени и username, фильтры группы, периода и результата. Из профиля открывается история конкретного человека в конкретной группе.
+History supports group, period, and result filters, plus text and author search. **Unban** does not rejoin the member, reset strikes, or grant trust. **Unmute** does not override the group's default permissions. Correcting a label alone does not lift restrictions.
 
-Разбан не возвращает человека в чат, не сбрасывает страйки и не выдаёт доверие. Размут не изменяет общие правила группы. Сохраняющийся блэклист явно показывается перед подтверждением; новая запись блэклиста требует нового решения. Исправление разметки само по себе не снимает ограничения.
+**Publish a copy** previews the saved text and destination before confirmation. It creates a new bot message; it cannot restore the original message ID, replies, or attachments. A failed model check is not a safe verdict. If permissions fail, fix them and recheck group health; if Telegram's outcome is unknown, reconcile it first.
 
-«📄 Опубликовать копию» показывает сохранённый текст и место публикации, затем просит подтверждение. Это новое сообщение бота: старый ID, ответы и вложения не восстанавливаются.
+## Commands
 
-Ошибка проверки не означает «Не скам». При проблеме прав откройте состояние группы, исправьте права и проверьте снова. Если Telegram не подтвердил результат, сначала выполните сверку. История принятого решения не пропадает из-за сбоя доставки.
-
-## Команды
-
-Основные действия доступны кнопками. `/as` — меню админки, `/start` — личное меню, `/history` — общая история, `/members` — участники, `/settings` — настройки, `/cancel` — выход из ввода. Старые команды поддерживаются с теми же проверками области и прав. В рабочей группе они для подключения не нужны.
+`/start` opens the private menu; `/as` opens the admin panel; `/history`, `/members`, and `/settings` open their respective views; `/cancel` exits input. Setup does not require commands in the working group.

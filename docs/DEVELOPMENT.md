@@ -1,23 +1,21 @@
-# Разработка V2
+# Development
 
-Рабочий код новой версии находится в `app/v2`. `python -m app.main` запускает только V2. Старые handlers сохранены для сравнения, но не импортируются точкой входа. Не запускать старые и новые обработчики одновременно с одним токеном.
+The active application is in `app/v2`. `python -m app.main` starts V2 only; legacy handlers remain for reference. Run one receiver per Telegram bot token.
 
-V2.10 добавляет отдельный профиль сообщества, структурированные правила и схему `0008_community_policy`. Активация, ограничения контекста, сохранение автовайтлиста и порядок обновления описаны в [RELEASE_V210.md](RELEASE_V210.md). Применение схемы не включает профиль автоматически. Старый V2.9-образ без адаптации не принимает новую схему/настройки.
+## Environment
 
-## Окружение
-
-Цель: Linux, Python 3.12, PostgreSQL 17 с актуальными исправлениями, Tesseract и языки `rus`, `ukr`, `eng`. Для локальных транзакционных тестов подходит Windows с PostgreSQL; OCR и systemd дополнительно проверяются на целевой Linux-системе.
+Use Python 3.12, PostgreSQL 17, and Tesseract with `eng`, `ukr`, and `rus` language data. Linux is the deployment target. Windows supports local database tests; native OCR and service integration also need Linux validation.
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 ```
 
-Runtime-версии закреплены в `requirements.txt` и `constraints.txt`, инструменты разработки — в `requirements-dev.txt`. Тесты не читают `.env`, не используют production-токен и не обращаются к Telegram/OpenAI.
+Runtime dependencies are pinned in `requirements.txt` and `constraints.txt`; development tools are in `requirements-dev.txt`. See [.env.example](../.env.example) for configuration and the [container guide](../ops/container/README.md) for deployment.
 
-## Проверки
+## Checks
 
-Создать отдельную локальную базу с именем `antiscam_test_*`; установить `ANTISCAM_TEST_DATABASE_URL`. Фикстуры очищают **только эту тестовую БД**, проверяя имя и localhost. Исходная production-копия для миграционной репетиции не должна использовать это имя.
+Create a dedicated local database named `antiscam_test_*` and set `ANTISCAM_TEST_DATABASE_URL`. Test fixtures reset that database after verifying its name and local host. Keep migration rehearsal databases separate.
 
 ```sh
 .venv/bin/python -m pytest -q
@@ -26,15 +24,15 @@ Runtime-версии закреплены в `requirements.txt` и `constraints.
 .venv/bin/python -m pip check
 ```
 
-На Windows для psycopg используются selector event loops. При наличии системного `SSLKEYLOGFILE`, не доступного текущему процессу, удалить эту переменную только из окружения тестового запуска; проверку TLS не отключать.
+Tests do not load production credentials or call Telegram/OpenAI. GitHub Actions runs the checks with Python 3.12 and PostgreSQL 17. On Windows, psycopg uses selector event loops.
 
-GitHub Actions выполняет те же проверки на чистом PostgreSQL 17 и Python 3.12. Workflow добавлен локально; успешный запуск GitHub CI утверждается только после фактического выполнения.
+## Database setup and migrations
 
-## Миграция
+Startup does not create tables. The initial migration creates the four baseline tables in an empty database or validates existing legacy tables before adding the V2 schema. The runtime also requires a verified import and an active owner; applying Alembic alone is not a complete installation.
 
-Обычный старт не создаёт таблицы. Alembic сначала проверяет четыре исходные таблицы, затем добавляет новые. DDL `0002_schema.sql` зафиксирован отдельно от runtime-моделей, чтобы следующие изменения моделей не меняли старую миграцию.
+Set `ANTISCAM_MIGRATION_DATABASE_URL` explicitly using protected configuration. Migration tools do not load `.env` automatically. For an initial import, prepare a private manifest containing the group mapping, policies, owner, roles, and bot identity. Use a restored database and a separate manifest with `purpose: rehearsal` for rehearsal.
 
-`ANTISCAM_MIGRATION_DATABASE_URL` задаётся явно вне Git. Инструмент не читает `.env` автоматически. Для репетиции использовать новую восстановленную копию, отдельный manifest с тестовым bot/admin ID и `purpose: rehearsal`.
+For an existing legacy database:
 
 ```sh
 .venv/bin/python -m app.v2.migration /private/migration.json --report /private/preflight.json
@@ -42,43 +40,45 @@ GitHub Actions выполняет те же проверки на чистом P
 .venv/bin/python -m app.v2.migration /private/migration.json --apply --report /private/import.json
 ```
 
-Предварительное чтение должно выполняться до изменения схемы. Снимок исходных строк, явная карта primary/archived, настройки, владелец и роли проверяются до импорта. Импорт выполняется одной транзакцией; повтор того же manifest не возвращает позднее снятое доверие. Импорт не вызывает Telegram/OpenAI. Значения manifest для боевой системы нельзя брать из примера.
+Run the read-only import preflight before changing the legacy schema. An empty database needs the baseline tables and a valid primary group matching the manifest before import; the commands above do not provision that group. The import is transactional and makes no Telegram/OpenAI calls. Replaying the same manifest does not restore trust revoked later. The original tables remain available for comparison; V2 maintains its own operational records.
 
-Старые четыре таблицы остаются базой сверки; новые оперативные данные ведутся в новых таблицах. После появления V2-записей запуск старого кода не является корректным откатом: он не знает новых ролей, решений и локальных списков.
+For an existing V2 installation, take a backup and follow the version's migration procedure without repeating the initial import. See [V2.10 upgrade and rollback](RELEASE_V210.md#upgrade-and-rollback). The original V2.9 image cannot start against schema `0008_community_policy` without compatibility changes.
 
-## Архитектура
+## Architecture
 
-- `queue.py`, `runtime.py`: inbox и offset в одной транзакции, один receiver, отдельный worker приёма/команд, фоновые проверки/доставка, lease и heartbeat.
-- `auth.py`, `operator.py`: группа + человек + актуальная связь + индивидуальная роль; подтверждения с ограниченным сроком и версией объекта.
-- `state.py`: локальные циклы доверия, кредиты и страйки. Порядок блокировок: настройки группы → участник → инцидент. Глобальная аварийная блокировка проверяется перед переходом действия в `in_flight`.
-- `pipeline.py`, `content.py`, `llm.py`: оригиналы, правки, альбомы, OCR, структурированный ответ, бюджет. Сеть и OCR выполняются вне транзакций с блокировками.
-- `actions.py`, `delivery.py`: отдельные факты планирования, отправки, успеха, отказа и неизвестного результата. При неоднозначном исходе необратимое действие не повторяется автоматически.
-- `onboarding.py`, `ui.py`: выбор групп и проверка прав в личке; публикация итоговой карточки только в админской группе.
-- `maintenance.py`, `controls.py`: здоровье, сводки, сроки доверия, тихие часы, системная пауза и heartbeat.
+| Modules | Responsibility |
+| --- | --- |
+| `queue.py`, `runtime.py` | Transactional inbox and polling offset, one receiver, worker leases, and heartbeats. |
+| `auth.py`, `operator.py` | Per-group permissions, current admin bindings, expiring confirmations, and version checks. |
+| `state.py` | Trust cycles, credits, and strikes. Lock order: group settings, member, incident. |
+| `pipeline.py`, `content.py`, `llm.py` | Message revisions, albums, OCR, structured verdicts, and budgets. Network calls and OCR run outside locked transactions. |
+| `moderation_policy.py`, `message_context.py`, `emoji_text.py` | Community rules, bounded message context, and custom emoji text extraction. |
+| `actions.py`, `delivery.py` | Planned actions, confirmed outcomes, failures, and unknown results. Ambiguous irreversible actions are not retried blindly. |
+| `onboarding.py`, `ui.py` | Private-chat setup, permission checks, and admin-group controls. |
+| `maintenance.py`, `controls.py` | Health, summaries, trust expiry, quiet hours, and system pause. |
 
-Порог доверия по умолчанию 5, настраивается на группу. Понижение порога не запускает массовую выдачу; повышение и отключение не отзывают выданное доверие. Отзыв/истечение начинает новый цикл, старые сообщения не возвращают доверие. Blacklist и whitelist не снимают друг друга или ограничения Telegram автоматически.
+Trust and sanctions are scoped to a group. Changing the automatic trust threshold does not grant trust retroactively or revoke existing grants. Revocation or expiry starts a new cycle; old messages cannot refill it. List changes do not silently lift Telegram restrictions.
 
-## Нагрузка и модель
+## Load and model evaluation
 
-`tools/load_test.py` использует настоящую PostgreSQL и контролируемые задержки заглушек. Только пустая локальная `antiscam_test_*`; отчёт сохраняет длительность, число updates, p95 кнопок и команд, задержки проверок каждой группы от исходной публикации, очередь, память и ошибки. Приёмочный прогон — 1800 секунд при 10 публикациях/с и 60 секунд при 20/с, 50 групп; дополнительно каждые 10 секунд отправляются callback и команда в админку самой активной группы. Она получает 60% публикаций и весь синтетический SCAM (20% общего потока). Число работников задаётся `--workers`, по умолчанию 4. После потока отдельно измеряется разбор остатка очереди. Короткий smoke не считается выполнением этого критерия. Результат на ноутбуке не заменяет проверку ресурсов VPS и реальных API.
+`tools.load_test` uses a real local test database and simulated API delays. It reports queue delays, command/callback latency, per-group processing latency, memory, and errors. Its default workload covers 50 groups, including a disproportionately active group; a short smoke run does not establish production capacity.
 
 ```sh
 .venv/bin/python -m tools.load_test --output local-data/load-report.json
 ```
 
-`tools/evaluate_models.py` работает офлайн с отдельно полученными предсказаниями. Требует независимую человеческую разметку, отдельный tuning, не менее 200 SCAM и 300 NOT_SCAM в holdout, группировку похожих примеров и обязательные регрессии. В контрольном наборе обязательны защищаемые невиновные авторы цитат и ответов. Законные вакансии защищены только в профиле standard; в ua_ch_refugees они запрещены, а защищаемые примеры включают соискателей и разрешённые мероприятия. Считает FPR, recall, precision, доверительные интервалы, ошибки и стоимость; не принимает старые модельные ответы за независимую разметку. Сырые наборы и отчёты с данными хранить в `local-data`, не в Git.
+`tools.evaluate_models` compares predictions offline. It requires independent human labels, separate tuning and holdout data, at least 200 SCAM and 300 NOT_SCAM holdout examples, and grouping of near-duplicates. It reports false-positive rate, recall, precision, uncertainty, errors, and cost. Old model predictions are not independent labels.
 
-Формат строки dataset: `id`, `text`, `label` (SCAM/NOT_SCAM), `split` (tuning/holdout), `reviewed_by`, `review_source: independent_human`, `near_duplicate_group`, `tags`, необязательное `must_protect_author`. Формат predictions: `id`, `label` (SCAM/OK), `confidence`, `cost_usd`, необязательное `error`.
+Dataset fields: `id`, `text`, `label` (`SCAM`/`NOT_SCAM`), `split` (`tuning`/`holdout`), `reviewed_by`, `review_source: independent_human`, `near_duplicate_group`, `tags`, and optional `must_protect_author`. Prediction fields: `id`, `label` (`SCAM`/`OK`), `confidence`, `cost_usd`, and optional `error`.
 
 ```sh
 .venv/bin/python -m tools.evaluate_models local-data/dataset.jsonl local-data/baseline.jsonl local-data/candidate.jsonl --output local-data/model-report.json
 ```
 
-Тарифы и возможности модели — версионируемый allowlist в `llm.py`. Фактическая смена `OPENAI_MODEL` допускается после оценки качества/стоимости и проверки доступности в аккаунте. Никакого автоматического платного прогона production-истории эти инструменты не делают.
+Match expected labels to the moderation profile. Ordinary vacancies may be allowed under `standard`, but recruitment is prohibited under `ua_ch_refugees`. Include protected jobseekers, qualifying events, and innocent authors quoting or replying to prohibited content. Synthetic fixtures are regression cases, not evidence of general model accuracy.
 
-## Источники интерфейсов
+Model capabilities and pricing are maintained in `llm.py`. Evaluate quality, cost, and account availability before changing `OPENAI_MODEL`. Keep raw examples, provider reports, deployment records, and credentials outside Git, for example under ignored `local-data/`.
 
-- [Telegram: выбор групп в личных чатах](https://core.telegram.org/bots/api#keyboardbuttonrequestchat).
-- [PostgreSQL: согласованный custom dump](https://www.postgresql.org/docs/17/app-pgdump.html) и [восстановление](https://www.postgresql.org/docs/17/app-pgrestore.html).
-- [age: шифрование резервных копий](https://github.com/FiloSottile/age#usage).
-- CI закрепляет проверенные коммиты [checkout](https://github.com/actions/checkout/commit/3d3c42e5aac5ba805825da76410c181273ba90b1) и [setup-python](https://github.com/actions/setup-python/commit/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0).
+## Telegram acceptance
+
+Use a separate test bot and test groups for live acceptance. Check onboarding and roles, isolation between groups, automatic trust and revocation, edits/albums/replies, manual decisions, sanctions, permission loss, pause/resume, and restart recovery. Verify actual Telegram state after actions, especially ambiguous outcomes. Record results privately and distinguish live checks from mocked tests. A small live smoke test does not replace model evaluation.
