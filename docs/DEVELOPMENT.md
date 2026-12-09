@@ -26,6 +26,21 @@ Create a dedicated local database named `antiscam_test_*` and set `ANTISCAM_TEST
 
 Tests do not load production credentials or call Telegram/OpenAI. GitHub Actions runs the checks with Python 3.12 and PostgreSQL 17. On Windows, psycopg uses selector event loops.
 
+## Source release archive
+
+Run `python -m tools.package_release /path/to/release.tar.gz` from the source root.
+The output must not already exist. Only exact paths listed in
+`tools/release-files.txt` enter the archive; directories are not scanned. Review
+and update this list when adding, renaming, or removing release inputs. Keep
+deployment credentials, private keys, local reports, and database backups out of
+the list. Missing listed files and symlink inputs cause packaging to fail.
+
+The archive includes `RELEASE_MANIFEST.json` with hashes of its source files and
+the allowlist, and can be packaged again without Git. The packaging regression
+tests build an archive with synthetic secret files beside the source and check
+the actual archive contents and manifest. Run them with
+`python -m pytest -q tests/test_package_release.py`; they also run in normal CI.
+
 ## Database setup and migrations
 
 Startup does not create tables. The initial migration creates the four baseline tables in an empty database or validates existing legacy tables before adding the V2 schema. The runtime also requires a verified import and an active owner; applying Alembic alone is not a complete installation.

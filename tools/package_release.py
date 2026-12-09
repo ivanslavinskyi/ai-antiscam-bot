@@ -4,42 +4,49 @@ import argparse
 import hashlib
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tarfile
 
 from app.v2 import __version__, SCHEMA_REVISION
 from app.v2.llm import PROMPT_VERSION
 
 
+def release_input(root, name):
+    relative = PurePosixPath(name)
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or relative.as_posix() != name
+        or name == "."
+        or "\\" in name
+        or ":" in name
+        or name == "RELEASE_MANIFEST.json"
+    ):
+        raise ValueError("Invalid release input path")
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError("Release input must not be a symlink")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("Release input escapes source tree")
+    return path
+
+
 def package(root, output):
+    root = root.resolve()
+    allowlist = release_input(root, "tools/release-files.txt")
+    # Directory walks and extension filters admit deployment secrets. Only exact,
+    # reviewed paths belong in a release, including when Git is unavailable.
     names = {
-        "LICENSE",
-        "requirements.txt",
-        "requirements-dev.txt",
-        "constraints.txt",
-        "alembic.ini",
-        "pytest.ini",
+        line.strip()
+        for line in allowlist.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
     }
-    for directory in ("app", "migrations", "ops", "tests", "tools"):
-        for path in (root / directory).rglob("*"):
-            if (
-                path.is_file()
-                and not path.is_symlink()
-                and "__pycache__" not in path.parts
-                and path.suffix != ".pyc"
-                and not path.name.startswith(".env")
-                and path.suffix not in {".log", ".sqlite", ".dump"}
-            ):
-                names.add(path.relative_to(root).as_posix())
-    names.update(
-        {"docs/RELEASE_V210.md", "docs/MODERATOR_GUIDE.md", "docs/DEVELOPMENT.md"}
-    )
-    entries = {}
-    for name in sorted(names):
-        path = root / name
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-            raise ValueError("Release input escapes source tree")
-        entries[name] = path.read_bytes()
+    if not names:
+        raise ValueError("Release allowlist is empty")
+    names.add("tools/release-files.txt")
+    entries = {name: release_input(root, name).read_bytes() for name in sorted(names)}
     manifest = {
         "version": __version__,
         "schema": SCHEMA_REVISION,
