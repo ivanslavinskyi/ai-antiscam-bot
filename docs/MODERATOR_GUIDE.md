@@ -55,6 +55,10 @@ Under **Settings → Advanced → Community rules**, select **Ukrainians in Swit
 
 It prohibits commercial services, product and service advertising, private sales, promotional recommendations, VPN promotion, recruitment, vacancies, and paid tasks. Free trials and promotional forwarded replies are included. Here, SCAM denotes a moderation-policy violation, not necessarily criminal fraud.
 
+V2.11 also covers money offered for a token reply or a redirect to another account, disguised paid tasks, and requests for a private crypto seller's contact. Questions about exchange fees and genuine requests for aid remain allowed.
+
+The bot flags some apparent OK results for review, including suspicious money redirects, possible crypto trades and found-wallet reports with little readable photo text or a similar report from another author. Check the original photo and ask whether the post requests a fee or sensitive information. A flag alone gives neither a strike nor whitelist credit.
+
 The exception is a concrete in-person Swiss event with a program, date or schedule, time, and a Swiss address including street, number, and locality. Paid attendance is allowed. Adding an event to an otherwise prohibited advertisement does not exempt the rest of the offer. Genuine jobseekers, ordinary questions, warnings, and noncommercial mutual help remain protected.
 
 After confirmed deletion of advertising or recruitment, the bot mentions the author and directs them to the group administrator. The existing escalation applies: by default, a warning at one strike, a 24-hour mute at four, and a ban at five. The notice itself does not add a strike.

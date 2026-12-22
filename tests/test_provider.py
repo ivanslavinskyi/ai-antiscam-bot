@@ -32,6 +32,13 @@ class RecordingBudget:
     [
         (429, {}, RetryLater, 0),
         (500, {}, CheckError, None),
+        (200, ["unexpected"], CheckError, None),
+        (
+            200,
+            {"choices": [{"finish_reason": "stop", "message": None}]},
+            CheckError,
+            None,
+        ),
         (
             200,
             {

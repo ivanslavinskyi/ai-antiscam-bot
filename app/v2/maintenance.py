@@ -135,24 +135,34 @@ class Maintenance:
                     health, reason = "degraded", "admin_unavailable"
             except Exception:
                 health, reason = "degraded", "telegram_health_unknown"
-            if health == "healthy":
-                async with self.engine.connect() as conn:
-                    provider = (
-                        await conn.execute(
-                            select(t.checks.c.status)
-                            .where(
-                                t.checks.c.chat_id == group["chat_id"],
-                                t.checks.c.source == "live",
-                                (t.checks.c.status == "ok")
-                                | t.checks.c.error.like("provider_%"),
-                            )
-                            .order_by(t.checks.c.created_at.desc())
-                            .limit(1)
-                        )
-                    ).scalar_one_or_none()
-                if provider == "error":
-                    health, reason = "degraded", "provider_unavailable"
             async with self.engine.begin() as conn:
+                # A failed check has no verdict. Alert separately so it cannot
+                # invalidate planned actions or suppress later valid decisions.
+                provider_error = (
+                    await conn.execute(
+                        select(t.checks.c.error)
+                        .where(
+                            t.checks.c.chat_id == group["chat_id"],
+                            t.checks.c.source == "live",
+                            t.checks.c.created_at > now() - timedelta(hours=1),
+                            (t.checks.c.status == "ok")
+                            | t.checks.c.error.startswith("provider_", autoescape=True),
+                        )
+                        .order_by(t.checks.c.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if provider_error:
+                    for uid in owners:
+                        await emit(
+                            conn,
+                            destination=uid,
+                            kind="health",
+                            payload={
+                                "text": f"Группа {group['chat_id']}. Ошибка проверки модели ({provider_error}). Проверьте очередь модерации."
+                            },
+                            key=f"provider:{uid}:{group['chat_id']}:{now():%Y-%m-%d-%H}",
+                        )
                 current = (
                     (
                         await conn.execute(

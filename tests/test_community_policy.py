@@ -8,9 +8,12 @@ from sqlalchemy import select, func
 
 from app.v2 import tables as t
 from app.v2.actions import ActionExecutor
+from app.v2.config import Settings
 from app.v2.domain import Policy, Conflict, now
 from app.v2.emoji_text import EmojiText
-from app.v2.llm import Verdict, request_body, CheckError
+from app.v2.llm import Verdict, request_body, CheckError, RetryLater
+from app.v2.maintenance import Maintenance
+from app.v2.queue import Queue
 from app.v2.operator import Operator
 from app.v2.pipeline import Pipeline
 from conftest import message
@@ -47,6 +50,159 @@ class Advertising(Classifier):
             policy_rule=self.rule if self.label == "SCAM" else "none",
             continuation_message_id=self.continuation,
         ), {}
+
+
+@pytest.mark.parametrize("recover", [True, False])
+async def test_bad_response_retried_once_even_after_deferral(db, bot, recover):
+    await community(db)
+    queue = Queue(db)
+    client = Advertising()
+    normal = client.classify
+    client.classify = AsyncMock(side_effect=CheckError("provider_invalid_response"))
+    pipeline = Pipeline(db, bot, client, OCR())
+    await pipeline.ingest(message(), 1)
+    await queue.finish(await queue.claim(), error="daily_budget", deferred=True)
+    first = await queue.claim()
+    with pytest.raises(RetryLater) as failure:
+        await pipeline.check(first)
+    assert failure.value.code == "provider_invalid_response"
+    assert await counts(db, t.checks) == 0
+    await queue.finish(first, error=failure.value.code, deferred=True)
+    await queue.finish(await queue.claim(), error="provider_rate_limit", deferred=True)
+    retry = await queue.claim()
+    assert retry["payload"]["retry_invalid_response"]
+    if recover:
+        client.classify.side_effect = normal
+    await pipeline.check(retry)
+    await queue.finish(retry)
+    calls = client.classify.await_args_list
+    assert len(calls) == 2 and calls[0].args[1] != calls[1].args[1]
+    body = request_body("gpt-6-luna", calls[1].args[2])
+    assert "failed validation" in body["messages"][0]["content"]
+    assert "retry_invalid_response" not in body["messages"][1]["content"]
+    async with db.connect() as conn:
+        check = (await conn.execute(select(t.checks))).mappings().one()
+        if recover:
+            assert (
+                check["label"] == "SCAM"
+                and check["evidence"]["retried_invalid_response"]
+            )
+        else:
+            assert check["error"] == "provider_invalid_response" and not check["label"]
+            assert await counts(db, t.credits) == 0
+    assert await counts(db, t.actions) == int(recover)
+    assert await counts(db, t.strikes) == int(recover)
+    assert await counts(db, t.outbox) >= 1
+
+
+async def test_provider_failure_does_not_cancel_actions_or_disable_next_check(db, bot):
+    await community(db)
+    pipeline = Pipeline(db, bot, Advertising(), OCR())
+    maintenance = Maintenance(
+        db, bot, Settings(_env_file=None, db_url="postgresql://unused")
+    )
+    await pipeline.ingest(message(1), 1)
+    await check_all(db, pipeline)
+    pipeline.classifier.classify = AsyncMock(
+        side_effect=CheckError("provider_incomplete")
+    )
+    await pipeline.ingest(message(2), 2)
+    await check_all(db, pipeline)
+    await maintenance.tick()
+    await maintenance.tick()
+    pipeline.classifier = Advertising()
+    await pipeline.ingest(message(3), 3)
+    await check_all(db, pipeline)
+    async with db.connect() as conn:
+        assert (await conn.scalars(select(t.actions.c.state))).all() == ["planned"] * 2
+        assert (
+            len(
+                (
+                    await conn.scalars(
+                        select(t.outbox.c.key).where(t.outbox.c.key.like("provider:%"))
+                    )
+                ).all()
+            )
+            == 1
+        )
+    bot.members[(-1001, bot.id)] = "member"
+    await maintenance.tick()
+    async with db.connect() as conn:
+        assert (await conn.scalars(select(t.actions.c.state))).all() == [
+            "cancelled"
+        ] * 2
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Нашёл кошелёк у моста, напишите мне", "found_wallet_photo"),
+        ("Знайшла гаманець біля парку", "found_wallet_photo"),
+        ("Помогу деньгами, пишите + на второй профиль", "money_redirect"),
+        ("Дам 3500 за помощь, кинь +++ на другой аккаунт", "money_redirect"),
+        ("К кому обратиться по покупке криптовалюты?", "crypto_contact"),
+        ("К кому обратиться по покупке криптовалюты на бирже?", None),
+        ("Потерял кошелёк возле моста", None),
+        ("Осторожно, мошенники пишут, что нашли кошелёк", None),
+        ("Забыл перчатки, нашёл кто-то?", None),
+        ("Прошу помощи с деньгами на лекарства", None),
+    ],
+)
+async def test_review_hints_never_sanction_or_credit_suspicious_ok(
+    db, bot, text, expected
+):
+    await community(db)
+    classifier = Classifier()
+    pipeline = Pipeline(
+        db, bot, classifier, SimpleNamespace(extract=AsyncMock(return_value="аб"))
+    )
+    await pipeline.ingest(
+        message(
+            text=None,
+            caption=text,
+            photo=[{"file_id": "x", "file_unique_id": "x", "width": 20, "height": 20}],
+        ),
+        1,
+    )
+    await check_all(db, pipeline)
+    async with db.connect() as conn:
+        row = (await conn.execute(select(t.checks))).mappings().one()
+        assert row["label"] == ("REVIEW" if expected else "OK")
+        assert row["evidence"]["review_signals"] == ([expected] if expected else [])
+        assert (await conn.scalar(select(t.credits.c.eligible))) == (not expected)
+    assert await counts(db, t.actions) == await counts(db, t.strikes) == 0
+
+
+@pytest.mark.parametrize(
+    "gid,uid,place,repeat",
+    [
+        (1, 901, "Орбита", True),
+        (2, 901, "Орбита", False),
+        (1, 900, "Орбита", False),
+        (1, 901, "Сатурн", False),
+    ],
+)
+async def test_wallet_repeat_only_other_account_same_group_and_place(
+    db, bot, gid, uid, place, repeat
+):
+    await community(db)
+    classifier = Classifier()
+    pipeline = Pipeline(db, bot, classifier, OCR())
+    await pipeline.ingest(
+        message(
+            1, gid=gid, uid=uid, text="Нашёл кошелёк возле музея Орбита. Опишите его."
+        ),
+        1,
+    )
+    await check_all(db, pipeline)
+    await pipeline.ingest(
+        message(2, text=f"Возле музея {place} найден кошелёк. Чей?"), 2
+    )
+    await check_all(db, pipeline)
+    content = classifier.calls[-1][2]
+    assert content["review_signals"] == (["repeated_found_wallet"] if repeat else [])
+    if uid != 900:
+        assert "Опишите его" not in str(content)
 
 
 @pytest.mark.parametrize("enabled", [True, False])

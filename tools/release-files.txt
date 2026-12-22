@@ -47,6 +47,7 @@ app/v2/pipeline.py
 app/v2/preflight.py
 app/v2/presentation.py
 app/v2/queue.py
+app/v2/review_signals.py
 app/v2/runtime.py
 app/v2/state.py
 app/v2/tables.py

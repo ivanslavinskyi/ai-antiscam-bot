@@ -61,6 +61,10 @@ For an existing V2 installation, take a backup and follow the version's migratio
 
 ## Architecture
 
+V2.11 uses the V2.10 schema. A malformed model verdict gets one separately budgeted retry through the queue. Another failure creates a check error. Provider errors trigger alerts independently of Telegram permission checks, so valid decisions remain actionable.
+
+For the Swiss profile, `review_signals.py` can raise an OK verdict to REVIEW. For a found wallet, it checks for fewer than 12 alphanumeric OCR characters on a photo, or an exact repost or matching location among up to 100 earlier wallet messages from other authors in the same group over 30 days. Only the signal names enter the model request from that lookup.
+
 | Modules | Responsibility |
 | --- | --- |
 | `queue.py`, `runtime.py` | Transactional inbox and polling offset, one receiver, worker leases, and heartbeats. |

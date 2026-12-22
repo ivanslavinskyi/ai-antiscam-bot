@@ -12,6 +12,7 @@ from app.v2.domain import Policy, now
 from app.v2.llm import CheckError, RetryLater, PROMPT_VERSION
 from app.v2.message_context import MAX_CONTEXT_TEXT
 from app.v2.queue import enqueue, emit
+from app.v2.review_signals import REASONS, review_signals
 from app.v2.controls import flags
 from app.v2.state import (
     ensure_user,
@@ -347,6 +348,9 @@ class Pipeline:
             return await self.finish(inc, version, settings, rows, skip="blacklisted")
         own, quoted, links, contexts = [], [], [], []
         partial, recent = [], []
+        captions, signals = [], []
+        weak_photo = False
+        retry_invalid = job["payload"].get("retry_invalid_response", False)
         community = policy.moderation_profile == "ua_ch_refugees"
         try:
             for row in rows:
@@ -430,6 +434,9 @@ class Pipeline:
                             .values(content=content)
                         )
                 own.append(normalize(decoded + "\n" + ocr))
+                captions.append(decoded)
+                if content.get("image_file_id") and sum(c.isalnum() for c in ocr) < 12:
+                    weak_photo = True
                 quoted.append(content.get("quoted_context", "") if not context else "")
                 if context or content.get("forwarded"):
                     contexts.append(
@@ -444,6 +451,9 @@ class Pipeline:
             if not any(s.strip() for s in own) and not links:
                 raise CheckError("no_readable_content")
             if community:
+                signals = await review_signals(
+                    self.engine, inc, rows[0], captions, weak_photo
+                )
                 recent = await self.recent_author_messages(inc, rows)
                 # Keep exactly the bounded context used by the model in moderator cards.
                 async with self.engine.begin() as conn:
@@ -469,9 +479,11 @@ class Pipeline:
                     "publication_context": contexts,
                     "community_context": policy.context,
                     "moderation_profile": policy.moderation_profile,
+                    "retry_invalid_response": retry_invalid,
                     "publication_date": rows[-1]["telegram_date"].isoformat(),
                     "timezone": policy.timezone,
                     "incomplete_evidence": sorted(set(partial)),
+                    "review_signals": signals,
                     "recent_author_messages": [
                         {k: r[k] for k in ("message_id", "text", "publication_date")}
                         for r in recent
@@ -482,6 +494,8 @@ class Pipeline:
         except RetryLater:
             raise
         except CheckError as exc:
+            if str(exc) == "provider_invalid_response" and not retry_invalid:
+                raise RetryLater(str(exc), 2) from exc
             if (
                 str(exc) == "provider_transport"
                 or str(exc).startswith("provider_http_5")
@@ -492,13 +506,15 @@ class Pipeline:
             return await self.finish(
                 inc, version, settings, rows, error="media_or_provider_error"
             )
-        if partial and verdict.label == "OK":
+        if (partial or signals) and verdict.label == "OK":
             verdict = verdict.model_copy(
                 update={
                     "label": "REVIEW",
                     "policy_rule": "unclear",
                     "continuation_message_id": None,
-                    "reason": "Неполные данные: требуется ручная проверка.",
+                    "reason": REASONS[signals[0]]
+                    if signals
+                    else "Неполные данные: требуется ручная проверка.",
                 }
             )
         await self.finish(
@@ -509,6 +525,8 @@ class Pipeline:
             verdict=verdict,
             meta=meta,
             evidence={
+                "retried_invalid_response": retry_invalid,
+                "review_signals": signals,
                 "incomplete": sorted(set(partial)),
                 "recent_author_messages": recent,
                 "continuation_message_id": verdict.continuation_message_id,

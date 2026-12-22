@@ -210,6 +210,11 @@ class Queue:
     async def finish(
         self, job, *, error=None, delay=0, permanent=False, deferred=False
     ):
+        # Budget and rate-limit deferrals also increment attempt. Persist the
+        # single format retry with the lease transition, independent of those.
+        changes = {}
+        if deferred and error == "provider_invalid_response" and job["kind"] == "check":
+            changes["payload"] = {**job["payload"], "retry_invalid_response": True}
         async with self.engine.begin() as conn:
             state = (
                 "done"
@@ -231,6 +236,7 @@ class Queue:
                     lease_token=None,
                     lease_until=None,
                     due_at=now() + timedelta(seconds=delay),
+                    **changes,
                 )
             )
 
