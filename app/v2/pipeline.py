@@ -1,13 +1,20 @@
+import asyncio
 import hashlib
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from aiogram.exceptions import (
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from sqlalchemy import select
 
 from app.v2 import tables as t
 from app.v2.content import extract, normalize
 from app.v2.emoji_text import EmojiText
+from app.v2.emoji_policy import MaskedAd, inspect_layout, prior_copy
 from app.v2.domain import Policy, now
 from app.v2.llm import CheckError, RetryLater, PROMPT_VERSION
 from app.v2.message_context import MAX_CONTEXT_TEXT
@@ -280,6 +287,7 @@ class Pipeline:
                             t.items.c.telegram_message_id,
                             t.items.c.telegram_date,
                             t.items.c.sender_chat_id,
+                            t.items.c.media_group_id,
                         )
                         .join(
                             t.items,
@@ -336,6 +344,20 @@ class Pipeline:
                 member = await self.bot.get_chat_member(tgchat, telegram_user)
                 if str(member.status) in {"administrator", "creator"}:
                     skip = "administrator"
+            except (
+                TelegramNetworkError,
+                TelegramServerError,
+                TelegramRetryAfter,
+                OSError,
+            ) as exc:
+                if job["attempt"] < 4:
+                    raise RetryLater(
+                        "membership_unavailable",
+                        getattr(exc, "retry_after", 5 * job["attempt"]),
+                    ) from exc
+                return await self.finish(
+                    inc, version, settings, rows, error="membership_unavailable"
+                )
             except Exception:
                 # Cannot establish exemption or sanction eligibility safely.
                 return await self.finish(
@@ -346,12 +368,32 @@ class Pipeline:
         if denied:
             # Blacklist is explicit local deny, separately recorded from model classification.
             return await self.finish(inc, version, settings, rows, skip="blacklisted")
+        community = policy.moderation_profile == "ua_ch_refugees"
+        layout = None
+        if community and len(rows) == 1 and not rows[0]["media_group_id"]:
+            layout = inspect_layout(rows[0]["text"], rows[0]["content"])
+        if layout:
+            async with self.engine.connect() as conn:
+                previous = await prior_copy(conn, inc, rows[0])
+            if previous or layout["offer_layout"]:
+                reason = (
+                    f"Повтор скрытого объявления №{previous} за два часа. Совпадают автор, контакт и эмодзи."
+                    if previous
+                    else "Объявление скрыто эмодзи. Видны список условий, сумма и указатель на контакт."
+                )
+                return await self.finish(
+                    inc,
+                    version,
+                    settings,
+                    rows,
+                    verdict=MaskedAd(reason),
+                    evidence={"emoji_layout": layout, "previous_message_id": previous},
+                )
         own, quoted, links, contexts = [], [], [], []
         partial, recent = [], []
         captions, signals = [], []
         weak_photo = False
         retry_invalid = job["payload"].get("retry_invalid_response", False)
-        community = policy.moderation_profile == "ua_ch_refugees"
         try:
             for row in rows:
                 content = row["content"]
@@ -377,10 +419,11 @@ class Pipeline:
                         ("quote", "quote_entities"),
                     ):
                         decoded, unread = await self.emoji_text.resolve(
-                            context.get(text_key, ""), context.get(entity_key, [])
+                            context.get("raw_" + text_key, context.get(text_key, "")),
+                            context.get(entity_key, []),
                         )
                         if decoded != context.get(text_key, ""):
-                            context["raw_" + text_key] = context[text_key]
+                            context.setdefault("raw_" + text_key, context[text_key])
                             context[text_key] = decoded
                             changed = True
                         if unread:
@@ -454,6 +497,8 @@ class Pipeline:
                 signals = await review_signals(
                     self.engine, inc, rows[0], captions, weak_photo
                 )
+                if layout:
+                    signals.append("dense_emoji_contact")
                 recent = await self.recent_author_messages(inc, rows)
                 # Keep exactly the bounded context used by the model in moderator cards.
                 async with self.engine.begin() as conn:
@@ -527,6 +572,7 @@ class Pipeline:
             evidence={
                 "retried_invalid_response": retry_invalid,
                 "review_signals": signals,
+                "emoji_layout": layout,
                 "incomplete": sorted(set(partial)),
                 "recent_author_messages": recent,
                 "continuation_message_id": verdict.continuation_message_id,
@@ -715,7 +761,22 @@ class Pipeline:
                     )
                 ).scalar_one()
             try:
-                membership = await self.bot.get_chat_member(tgchat, tguser)
+                # A verdict is already available. Retry the read here without
+                # submitting the publication to the provider a second time.
+                for attempt in range(3):
+                    try:
+                        membership = await self.bot.get_chat_member(tgchat, tguser)
+                        break
+                    except (
+                        TelegramNetworkError,
+                        TelegramServerError,
+                        TelegramRetryAfter,
+                        OSError,
+                    ) as exc:
+                        delay = getattr(exc, "retry_after", 2**attempt)
+                        if attempt == 2 or delay > 15:
+                            raise
+                        await asyncio.sleep(delay)
                 if str(membership.status) in {"administrator", "creator"}:
                     skip, verdict, error = "administrator", None, None
             except Exception:
@@ -763,6 +824,12 @@ class Pipeline:
                 ):
                     skip, verdict, error = "trusted", None, None
             evidence = evidence or {}
+            local_rule = isinstance(verdict, MaskedAd)
+            if local_rule and not evidence["emoji_layout"]["offer_layout"]:
+                # An edit or a moderator override can invalidate the original.
+                if not await prior_copy(conn, inc, rows[0]):
+                    verdict = None
+                    error = "repeat_source_changed"
             linked_group = None
             if verdict and verdict.continuation_message_id is not None:
                 candidate = next(
@@ -851,7 +918,10 @@ class Pipeline:
                 if linked_group:
                     values["strike_group_id"] = linked_group
                 if verdict.label == "SCAM" and (
-                    verdict.confidence < policy.confidence_threshold
+                    (
+                        not local_rule
+                        and verdict.confidence < policy.confidence_threshold
+                    )
                     or verdict.category not in policy.categories
                 ):
                     values["status"] = "review"
@@ -869,7 +939,9 @@ class Pipeline:
                     chat_id=inc["chat_id"],
                     revision_id=rows[-1]["id"],
                     incident_id=inc["id"],
-                    model_requested=self.classifier.settings.openai_model,
+                    model_requested=None
+                    if local_rule
+                    else self.classifier.settings.openai_model,
                     prompt_version=PROMPT_VERSION,
                     policy_version=settings["version"],
                     status="error" if error else "skipped" if skip else "ok",

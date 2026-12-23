@@ -4,6 +4,7 @@ import logging
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from sqlalchemy import select, func
 
 from app.v2 import tables as t
@@ -118,6 +119,7 @@ class Maintenance:
         for group in groups:
             policy = Policy.model_validate(group["policy"])
             health, reason = "healthy", None
+            uncertain = False
             try:
                 member = await self.bot.get_chat_member(
                     group["telegram_chat_id"], self.bot.id
@@ -133,8 +135,17 @@ class Maintenance:
                 )
                 if str(admin.status) != "administrator":
                     health, reason = "degraded", "admin_unavailable"
-            except Exception:
-                health, reason = "degraded", "telegram_health_unknown"
+            except (TelegramBadRequest, TelegramForbiddenError):
+                health, reason = "degraded", reason or "telegram_health_unknown"
+            except Exception as exc:
+                # Retain the last verified state on transient probe failures.
+                # Dispatch independently requires fresh Telegram permissions.
+                uncertain = True
+                LOG.warning(
+                    "telegram_probe_error group=%s type=%s",
+                    group["chat_id"],
+                    type(exc).__name__,
+                )
             async with self.engine.begin() as conn:
                 # A failed check has no verdict. Alert separately so it cannot
                 # invalidate planned actions or suppress later valid decisions.
@@ -174,6 +185,19 @@ class Maintenance:
                     .mappings()
                     .one()
                 )
+                if uncertain:
+                    if not reason:
+                        health, reason = current["health"], current["health_reason"]
+                    for uid in owners:
+                        await emit(
+                            conn,
+                            destination=uid,
+                            kind="health",
+                            payload={
+                                "text": f"Группа {group['chat_id']}. Не удалось обновить статус Telegram. Перед каждым действием бот заново проверит права."
+                            },
+                            key=f"telegram_probe:{uid}:{group['chat_id']}:{now():%Y-%m-%d-%H}",
+                        )
                 if current["health"] != health or current["health_reason"] != reason:
                     version = current["version"] + 1
                     await conn.execute(

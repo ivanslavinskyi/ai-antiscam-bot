@@ -110,8 +110,15 @@ def context_lines(content):
     """Same context for initially delivered and reopened moderation cards."""
     context = content.get("reply_context")
     lines = []
-    if content.get("decoded_text"):
-        lines.append("🔤 Распознанные символы: " + content["decoded_text"][:350])
+    decoded = content.get("decoded_text")
+    if decoded and decoded != content.get("own"):
+        marker = "\n[Приблизительный OCR эмодзи]\n"
+        if marker in decoded:
+            lines.append(
+                "🔤 Примерный текст эмодзи: " + decoded.rsplit(marker, 1)[1][:350]
+            )
+        else:
+            lines.append("🔤 Распознанные символы: " + decoded[:350])
     if content.get("custom_emoji_unread"):
         lines.append("ℹ️ Часть текста в кастомных эмодзи не распознана.")
     for item in content.get("recent_author_messages", []):

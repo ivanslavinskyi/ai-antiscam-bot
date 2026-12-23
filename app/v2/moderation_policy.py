@@ -4,9 +4,10 @@ PROFILE_NAMES = {
     "standard": "Общие антискам-правила",
     "ua_ch_refugees": "Украинцы в Швейцарии: без рекламы и рекрутинга",
 }
-PROMOTION_RULES = frozenset({"advertising", "recruitment"})
+PROMOTION_RULES = frozenset({"advertising", "recruitment", "masked_advertising"})
 RULE_NAMES = {
     "advertising": "Реклама",
+    "masked_advertising": "Реклама, замаскированная эмодзи",
     "recruitment": "Рекрутинг / оплачиваемое задание",
     "crypto_trade": "Торговля криптовалютой",
     "investment_fraud": "Мошеннические инвестиции",
@@ -32,6 +33,7 @@ First establish the CURRENT author's stance. A plain forward publishes its offer
 
 Rules:
 Server review_signals flag possible risks for manual review. They are never sufficient for SCAM. Establish a violation from the publication itself.
+Custom emoji may spell out advertising. Use visible calls to contact or order, prices and promotional lists together to identify a concealed ad (advertising / other), even when the exact product is unreadable. Emoji OCR is approximate. Do not assume what a hidden glyph means. Decorative emoji, greetings, warnings and a link alone are insufficient. Keep the Swiss event exception.
 - advertising / other: ALL advertising of goods (including private resale), commercial services, businesses, apps, channels and bots. This covers attracting customers/subscribers and invitations to order, enroll, install, activate or privately contact a provider. Free trials, introductory lessons/consultations, product giveaways and free VPN offers count. No price, link, brand or detailed terms required. Protect ordinary buyers looking for personal items.
 - recruitment / job_scam: ALL vacancies, referrals, recruiting and paid tasks, even legitimate Swiss jobs, single errands and questions pairing help with an amount ('кто поможет по дому? 7.500р'). Include invitations to easy money even without a named job or currency. A terse pitch combining a scheme with earnings ('темка, 4к'), fast cash for testing it, or an invitation to copy a claimed quick profit qualifies. A provider selling their work is advertising. Protect jobseekers, salary discussions, isolated slang/numbers and unpaid help.
 - crypto_trade / crypto: seeking a private buyer, seller, exchanger OR their contact is trading, even indirectly ('к кому обратиться за покупкой крипты?', 'хто продає юс дт?'). Recognize USDT, юз дт, тезер and dollars in TRC20. An in-person exchange request can continue the same author's recent crypto offer. Protect questions about platforms, bank procedures, fees or news, bare currency names and ordinary fiat exchange without a clear crypto link.

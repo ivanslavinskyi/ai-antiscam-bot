@@ -120,7 +120,9 @@ def incident_text(row, title=None):
         )
     lines += [
         "📝 Причина: " + label(row.get("reason"))[:400],
-        "📊 Проверка моделью: данных недостаточно"
+        "📊 Проверка по правилу группы"
+        if row.get("policy_rule") == "masked_advertising"
+        else "📊 Проверка моделью: данных недостаточно"
         if row.get("model_label") == "REVIEW"
         else "📊 Уверенность модели: "
         + (f"{confidence:.0%}" if confidence is not None else "не указана"),

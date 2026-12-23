@@ -78,13 +78,19 @@ class OCR:
     ):
         self.bot, self.executable = bot, executable
         self.limit = asyncio.Semaphore(concurrency)
+        self.download_limit = asyncio.Semaphore(4)
         self.max_bytes, self.max_pixels, self.timeout = max_bytes, max_pixels, timeout
 
     async def extract(self, file_id, declared_size=None):
-        if declared_size and declared_size > self.max_bytes:
+        data = await self.download_image(file_id, declared_size)
+        return await self.recognize(data)
+
+    async def download_image(self, file_id, declared_size=None, *, emoji=False):
+        max_bytes = min(self.max_bytes, 256 * 1024) if emoji else self.max_bytes
+        max_pixels = min(self.max_pixels, 512 * 512) if emoji else self.max_pixels
+        if declared_size and declared_size > max_bytes:
             raise CheckError("image_size_limit")
-        async with self.limit:
-            max_bytes = self.max_bytes
+        async with self.download_limit if emoji else self.limit:
 
             class LimitedBuffer(io.BytesIO):
                 def write(self, data):
@@ -103,7 +109,7 @@ class OCR:
             def validate():
                 try:
                     with Image.open(io.BytesIO(data)) as image:
-                        if image.width * image.height > self.max_pixels:
+                        if image.width * image.height > max_pixels:
                             raise CheckError("image_pixel_limit")
                         image.verify()
                 except (
@@ -114,6 +120,10 @@ class OCR:
                     raise CheckError("invalid_image") from exc
 
             await asyncio.to_thread(validate)
+            return data
+
+    async def recognize(self, data, *, block=False):
+        async with self.limit:
             with tempfile.TemporaryDirectory(prefix="antiscam-ocr-") as tmp:
                 path = Path(tmp) / "input"
                 await asyncio.to_thread(path.write_bytes, data)
@@ -125,7 +135,7 @@ class OCR:
                         "-l",
                         "rus+ukr+eng",
                         "--psm",
-                        "3",
+                        "6" if block else "3",
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )

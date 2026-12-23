@@ -6,6 +6,8 @@ from datetime import timedelta
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramServerError,
     TelegramRetryAfter,
 )
 from aiogram.types import ChatPermissions, BufferedInputFile, MessageEntity, User
@@ -272,6 +274,15 @@ class ActionExecutor:
             bot_member = await self.bot.get_chat_member(tgchat, self.bot.id)
             if str(bot_member.status) != "administrator":
                 raise Denied("bot_not_admin")
+            if (
+                not action["actor_id"]
+                and not deletion_only
+                and (
+                    not bot_member.can_delete_messages
+                    or not bot_member.can_restrict_members
+                )
+            ):
+                raise Denied("work_permissions_missing")
             if action["kind"] == "delete" and not bot_member.can_delete_messages:
                 raise Denied("delete_permission_missing")
             if (
@@ -296,6 +307,12 @@ class ActionExecutor:
             if action["kind"] in {"ban", "unban", "mute", "unmute"} and not member:
                 raise Denied("no_human_target")
             before = member.model_dump(mode="json", exclude_none=True) if member else {}
+            if action["kind"] in {"ban", "mute"} and str(member.status) == "kicked":
+                # The existing ban may belong to a human moderator. Never claim
+                # it as our own or weaken it with a lesser restriction.
+                return await self.set_state(
+                    aid, "cancelled", "already_banned", before=before
+                )
             group_info = (
                 await self.bot.get_chat(tgchat) if action["kind"] == "unmute" else None
             )
@@ -401,6 +418,22 @@ class ActionExecutor:
             )
         except TelegramRetryAfter as exc:
             raise RetryLater("telegram_rate_limit", exc.retry_after) from exc
+        except (
+            TelegramNetworkError,
+            TelegramServerError,
+            OSError,
+        ) as exc:
+            # Only reads have been attempted. Keep the same action and repeat
+            # every guard on the next lease. Never replay uncertain writes.
+            if (
+                now() - action["created_at"]
+            ).total_seconds() >= policy.max_action_age_seconds:
+                return await self.set_state(
+                    aid, "failed", "telegram_preflight_unavailable"
+                )
+            raise RetryLater(
+                "telegram_preflight_unavailable", min(30, 5 * job.get("attempt", 1))
+            ) from exc
         # The group lock linearizes dispatch with pause, rebinding and policy edits.
         async with self.engine.begin() as conn:
             control = await flags(conn, lock=True)

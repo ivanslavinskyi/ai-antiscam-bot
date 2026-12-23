@@ -283,6 +283,13 @@ class Runtime:
                         pass
                 else:
                     raise ValueError("Unknown job kind")
+            except TelegramRetryAfter as exc:
+                await self.queue.finish(
+                    job,
+                    error="telegram_rate_limit",
+                    delay=exc.retry_after,
+                    deferred=True,
+                )
             except RetryLater as exc:
                 await self.queue.finish(
                     job, error=exc.code, delay=exc.delay, deferred=True

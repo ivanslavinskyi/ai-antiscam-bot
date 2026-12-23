@@ -61,6 +61,10 @@ For an existing V2 installation, take a backup and follow the version's migratio
 
 ## Architecture
 
+V2.12 keeps schema `0008_community_policy`. In the Swiss profile, `emoji_policy.py` checks single text posts with at least 20 custom emoji covering at least half the UTF-16 units and a link or contact. The local rule excludes replies, ordinary readable prose and attached images. It requires either a promotional layout or a matching original content hash from another message by the same user within two hours. The lookup stays inside the group and excludes edited or moderator-cleared sources. The local verdict records its evidence without model usage or confidence.
+
+`emoji_text.py` assembles static stickers and available Telegram thumbnails of animated or video stickers into lines. Bounded in-memory caches hold glyphs and approximate OCR. Missing evidence remains marked. Telegram read failures can be retried before dispatch. Uncertain writes still require reconciliation.
+
 V2.11 uses the V2.10 schema. A malformed model verdict gets one separately budgeted retry through the queue. Another failure creates a check error. Provider errors trigger alerts independently of Telegram permission checks, so valid decisions remain actionable.
 
 For the Swiss profile, `review_signals.py` can raise an OK verdict to REVIEW. For a found wallet, it checks for fewer than 12 alphanumeric OCR characters on a photo, or an exact repost or matching location among up to 100 earlier wallet messages from other authors in the same group over 30 days. Only the signal names enter the model request from that lookup.

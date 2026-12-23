@@ -1,6 +1,9 @@
 """Human-readable labels; persisted domain values remain unchanged."""
 
 LABELS = {
+    "repeat_source_changed": "Исходное объявление изменилось. Проверьте повтор вручную.",
+    "already_banned": "Участник уже забанен",
+    "telegram_preflight_unavailable": "Не удалось проверить права Telegram перед действием",
     "observe": "Наблюдение",
     "auto": "Боевой",
     "paused": "Пауза",

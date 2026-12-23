@@ -59,6 +59,10 @@ V2.11 also covers money offered for a token reply or a redirect to another accou
 
 The bot flags some apparent OK results for review, including suspicious money redirects, possible crypto trades and found-wallet reports with little readable photo text or a similar report from another author. Check the original photo and ask whether the post requests a fee or sensitive information. A flag alone gives neither a strike nor whitelist credit.
 
+V2.12 adds a local rule for ads hidden in custom emoji. A heavily obscured post with a contact, a checklist, an amount and a contact prompt can trigger enforcement immediately. An exact repeat of a qualifying obscured post by the same author in the same group within two hours can also trigger enforcement. Cards identify the local rule. Ordinary decorations and readable captions still go through the usual checks.
+
+Telegram permission checks run before dispatch. A temporary failure delays the action. A confirmed loss of permissions can cancel it. An existing ban blocks both a mute and another ban.
+
 The exception is a concrete in-person Swiss event with a program, date or schedule, time, and a Swiss address including street, number, and locality. Paid attendance is allowed. Adding an event to an otherwise prohibited advertisement does not exempt the rest of the offer. Genuine jobseekers, ordinary questions, warnings, and noncommercial mutual help remain protected.
 
 After confirmed deletion of advertising or recruitment, the bot mentions the author and directs them to the group administrator. The existing escalation applies: by default, a warning at one strike, a 24-hour mute at four, and a ban at five. The notice itself does not add a strike.
