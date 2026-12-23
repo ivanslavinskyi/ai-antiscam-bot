@@ -61,6 +61,8 @@ For an existing V2 installation, take a backup and follow the version's migratio
 
 ## Architecture
 
+V2.13 adds a compact author summary to Swiss community checks. It counts earlier publications in the group (capped at five) and active incident strikes in the 15 minutes before receipt (capped at two and omitted when zero). Albums count once. History alone cannot trigger enforcement. The separate text window remains at most three earlier messages in 60 seconds. A local override of OK records the original label and review signals in check evidence. No schema change is required.
+
 V2.12 keeps schema `0008_community_policy`. In the Swiss profile, `emoji_policy.py` checks single text posts with at least 20 custom emoji covering at least half the UTF-16 units and a link or contact. The local rule excludes replies, ordinary readable prose and attached images. It requires either a promotional layout or a matching original content hash from another message by the same user within two hours. The lookup stays inside the group and excludes edited or moderator-cleared sources. The local verdict records its evidence without model usage or confidence.
 
 `emoji_text.py` assembles static stickers and available Telegram thumbnails of animated or video stickers into lines. Bounded in-memory caches hold glyphs and approximate OCR. Missing evidence remains marked. Telegram read failures can be retried before dispatch. Uncertain writes still require reconciliation.

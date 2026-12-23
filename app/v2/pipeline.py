@@ -19,7 +19,12 @@ from app.v2.domain import Policy, now
 from app.v2.llm import CheckError, RetryLater, PROMPT_VERSION
 from app.v2.message_context import MAX_CONTEXT_TEXT
 from app.v2.queue import enqueue, emit
-from app.v2.review_signals import REASONS, review_signals
+from app.v2.review_signals import (
+    REASONS,
+    author_summary,
+    offer_review_signal,
+    review_signals,
+)
 from app.v2.controls import flags
 from app.v2.state import (
     ensure_user,
@@ -392,6 +397,7 @@ class Pipeline:
         own, quoted, links, contexts = [], [], [], []
         partial, recent = [], []
         captions, signals = [], []
+        author = None
         weak_photo = False
         retry_invalid = job["payload"].get("retry_invalid_response", False)
         try:
@@ -502,6 +508,7 @@ class Pipeline:
                 recent = await self.recent_author_messages(inc, rows)
                 # Keep exactly the bounded context used by the model in moderator cards.
                 async with self.engine.begin() as conn:
+                    author = await author_summary(conn, inc, rows[0])
                     saved = (
                         await conn.execute(
                             select(t.revisions.c.content).where(
@@ -519,6 +526,7 @@ class Pipeline:
                 f"llm:{job['id']}:{job['attempt']}",
                 {
                     "own_publication": own,
+                    **({"author": author} if author is not None else {}),
                     "links": links,
                     "quoted_context": quoted,
                     "publication_context": contexts,
@@ -551,6 +559,15 @@ class Pipeline:
             return await self.finish(
                 inc, version, settings, rows, error="media_or_provider_error"
             )
+        original_label = verdict.label
+        if community and verdict.label == "OK":
+            # Keep this independent of the provider and its confidence. Do not
+            # send a local suspicion back as evidence of a violation.
+            signal = offer_review_signal(
+                captions, author, reply=any(c.get("reply") for c in contexts)
+            )
+            if signal:
+                signals = [*signals, signal]
         if (partial or signals) and verdict.label == "OK":
             verdict = verdict.model_copy(
                 update={
@@ -570,6 +587,12 @@ class Pipeline:
             verdict=verdict,
             meta=meta,
             evidence={
+                **({"author": author} if author is not None else {}),
+                **(
+                    {"original_label": original_label}
+                    if original_label != verdict.label
+                    else {}
+                ),
                 "retried_invalid_response": retry_invalid,
                 "review_signals": signals,
                 "emoji_layout": layout,

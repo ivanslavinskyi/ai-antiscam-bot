@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,6 +15,7 @@ from app.v2.emoji_text import EmojiText
 from app.v2.llm import Verdict, request_body, CheckError, RetryLater
 from app.v2.maintenance import Maintenance
 from app.v2.queue import Queue
+from app.v2.review_signals import offer_review_signal
 from app.v2.operator import Operator
 from app.v2.pipeline import Pipeline
 from conftest import message
@@ -257,8 +259,153 @@ async def test_auto_whitelist_still_awarded_after_five_eligible_messages(db, bot
     await pipeline.ingest(message(6, text="Advertising after trust"), 6)
     await check_all(db, pipeline)
     assert len(classifier.calls) == 5
+    assert [call[2]["author"] for call in classifier.calls] == [
+        {"posts": i} for i in range(5)
+    ]
     async with db.connect() as conn:
         assert (await conn.execute(select(t.trust.c.source))).scalar_one() == "auto"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Помогу с кредитами", "loan_offer"),
+        ("Могу помочь получить ипотеку", "loan_offer"),
+        ("Решу проблемы с банками, пишите", "loan_offer"),
+        ("Закрываю все долги за полчаса", "loan_offer"),
+        ("Допоможу отримати кредит", "loan_offer"),
+        ("I can arrange loans", "loan_offer"),
+        ("Могу помочь материально", "vague_financial_aid"),
+        ("Допоможу грошима", "vague_financial_aid"),
+        ("Кто может помочь с кредитом?", None),
+        ("Помочь деньгами?", None),
+        ("На следующей неделе закрою свой кредит", None),
+        ("Ищу подработку, заработок от 4к", None),
+        ("Помогу разобраться в условиях кредита", None),
+        ("Допоможу перекласти лист про кредит", None),
+        ("Помогу перевести письмо из банка", None),
+        ("Брал кредит в банке, могу поделиться опытом", None),
+        ("Осторожно, пишут «помогу с кредитом»", None),
+        ("Помогу отвезти продукты", None),
+        ("Могу помочь деньгами на корм для приюта", None),
+        ("Де знайти банк у Берні?", None),
+    ],
+)
+def test_financial_guard_protects_mutual_aid(text, expected):
+    for author in [{"posts": 0}, {"posts": 2, "strikes_15m": 2}]:
+        assert offer_review_signal([text], author, reply=False) == expected
+        assert offer_review_signal([text], author, reply=True) is None
+
+
+@pytest.mark.parametrize(
+    "first_text,review",
+    [
+        ("Помогу с кредитами", True),
+        ("Могу помочь материально", True),
+        ("Кто может помочь с кредитом?", False),
+    ],
+)
+async def test_first_post_history_never_punishes(db, bot, first_text, review):
+    await community(db)
+    client = Classifier("OK", 0.97)
+    pipeline = Pipeline(db, bot, client, OCR())
+    await pipeline.ingest(message(text=first_text), 1)
+    await check_all(db, pipeline)
+    assert len(client.calls) == 1 and client.calls[0][2]["author"] == {"posts": 0}
+    async with db.connect() as conn:
+        check = (await conn.execute(select(t.checks))).mappings().one()
+        assert check["label"] == ("REVIEW" if review else "OK")
+        assert check["evidence"]["author"] == {"posts": 0}
+        assert (await conn.scalar(select(t.credits.c.eligible))) is not review
+    assert await counts(db, t.actions) == await counts(db, t.strikes) == 0
+    assert await counts(db, t.outbox) == int(review)
+
+
+async def test_repeated_offers_use_recent_strikes_without_extra_text_or_calls(db, bot):
+    await community(db, auto_whitelist_enabled=False)
+    client = Advertising(rule="recruitment")
+    pipeline = Pipeline(db, bot, client, OCR())
+    for mid in (1, 2):
+        posted = now() - timedelta(minutes=15 - 5 * mid)
+        await pipeline.ingest(
+            message(mid, text="Оплачу разовое задание").model_copy(
+                update={"date": posted}
+            ),
+            mid,
+        )
+        await check_all(db, pipeline)
+    client.label = "OK"
+    for mid, text in enumerate(
+        ["Помогу с кредитами", "Темка, 4к", "Подскажите расписание автобуса"], 3
+    ):
+        await pipeline.ingest(message(mid, text=text), mid)
+        await check_all(db, pipeline)
+    assert len(client.calls) == 5
+    data = client.calls[2][2]
+    assert data["author"] == {"posts": 2, "strikes_15m": 2}
+    assert data["recent_author_messages"] == [] and data["review_signals"] == []
+    payload = request_body("gpt-6-luna", data)["messages"]
+    assert "First posts are neutral" in payload[0]["content"]
+    assert json.loads(payload[1]["content"])["author"] == data["author"]
+    assert "Оплачу" not in payload[1]["content"]
+    async with db.connect() as conn:
+        checks = (
+            (await conn.execute(select(t.checks).order_by(t.checks.c.created_at)))
+            .mappings()
+            .all()
+        )
+        assert [c["label"] for c in checks] == [
+            "SCAM",
+            "SCAM",
+            "REVIEW",
+            "REVIEW",
+            "OK",
+        ]
+        assert checks[2]["evidence"]["original_label"] == "OK"
+        assert checks[2]["evidence"]["review_signals"] == ["loan_offer"]
+        assert checks[3]["evidence"]["review_signals"] == ["repeat_pitch"]
+    assert await counts(db, t.strikes) == await counts(db, t.actions) == 2
+
+
+async def test_history_ignores_revoked_old_and_unrelated_strikes(db, bot):
+    await community(db)
+    client = Advertising()
+    pipeline = Pipeline(db, bot, client, OCR())
+    for mid in range(1, 7):
+        await pipeline.ingest(message(mid), mid)
+        await check_all(db, pipeline)
+    assert client.calls[-1][2]["author"] == {"posts": 5, "strikes_15m": 2}
+    async with db.begin() as conn:
+        await conn.execute(
+            t.strikes.update().values(created_at=now() - timedelta(minutes=16))
+        )
+    for mid, msg in [(7, message(7, uid=901)), (8, message(8, gid=2)), (9, message(9))]:
+        await pipeline.ingest(msg, mid)
+        await check_all(db, pipeline)
+    assert client.calls[-3][2]["author"] == {"posts": 0}
+    assert "author" not in client.calls[-2][2]
+    assert client.calls[-1][2]["author"] == {"posts": 5}
+    async with db.begin() as conn:
+        await conn.execute(
+            t.strikes.update().where(t.strikes.c.chat_id == 1).values(revoked_at=now())
+        )
+    await pipeline.ingest(message(10), 10)
+    await check_all(db, pipeline)
+    assert client.calls[-1][2]["author"] == {"posts": 5}
+
+
+async def test_author_counts_album_once_and_excludes_current_edit(db, bot):
+    await community(db)
+    client = Classifier()
+    pipeline = Pipeline(db, bot, client, OCR())
+    await pipeline.ingest(message(1, media_group_id="album"), 1)
+    await pipeline.ingest(message(2, media_group_id="album"), 2)
+    await check_all(db, pipeline)
+    await pipeline.ingest(message(3), 3)
+    await check_all(db, pipeline)
+    await pipeline.ingest(message(3, text="Edited"), 4)
+    await check_all(db, pipeline)
+    assert [call[2]["author"]["posts"] for call in client.calls] == [0, 1, 1]
 
 
 @pytest.mark.parametrize("rule", ["advertising", "recruitment"])

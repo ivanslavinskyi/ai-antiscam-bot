@@ -63,6 +63,8 @@ V2.12 adds a local rule for ads hidden in custom emoji. A heavily obscured post 
 
 Telegram permission checks run before dispatch. A temporary failure delays the action. A confirmed loss of permissions can cancel it. An existing ban blocks both a mute and another ban.
 
+V2.13 treats unsolicited offers to arrange loans or clear debts as advertising, even without a fee or link. Questions, personal experiences, translation and help understanding terms remain allowed. A first post alone never triggers a penalty. An ambiguous financial pitch or a suspicious earnings offer after recent violations can go to review without a strike or whitelist credit.
+
 The exception is a concrete in-person Swiss event with a program, date or schedule, time, and a Swiss address including street, number, and locality. Paid attendance is allowed. Adding an event to an otherwise prohibited advertisement does not exempt the rest of the offer. Genuine jobseekers, ordinary questions, warnings, and noncommercial mutual help remain protected.
 
 After confirmed deletion of advertising or recruitment, the bot mentions the author and directs them to the group administrator. The existing escalation applies: by default, a warning at one strike, a 24-hour mute at four, and a ban at five. The notice itself does not add a strike.
