@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from sqlalchemy import select, func
 
-from app.v2 import tables as t
+from app.v2 import storage, tables as t
 from app.v2.domain import Policy, now
 from app.v2.queue import emit
 from app.v2.state import expire_trust, audit
@@ -22,16 +22,7 @@ class Maintenance:
 
     async def tick(self):
         async with self.engine.begin() as conn:
-            # Keep the receipt/idempotency key, remove only old processed raw data.
-            await conn.execute(
-                t.inbox.update()
-                .where(
-                    t.inbox.c.state == "done",
-                    t.inbox.c.created_at < now() - timedelta(days=7),
-                    t.inbox.c.payload != {},
-                )
-                .values(payload={})
-            )
+            await storage.batch(conn, "inbox", now())
             owners = (
                 (
                     await conn.execute(
@@ -338,6 +329,7 @@ class Maintenance:
         while not stop.is_set():
             try:
                 await self.tick()
+                await storage.daily(self.engine)
             except Exception as exc:
                 LOG.warning("maintenance_error type=%s", type(exc).__name__)
             with contextlib.suppress(TimeoutError):

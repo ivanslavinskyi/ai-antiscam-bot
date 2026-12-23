@@ -72,28 +72,51 @@ def retention_keep(names, moment=None, daily=14, weekly=8):
 
 
 def prune_local(root, keep):
-    """Only completed scheduled pairs are rotated; pre-update copies stay put."""
+    """Keep distinct daily, ISO weekly and monthly points plus three upgrade copies."""
     if keep < 1:
         raise ValueError("Keep at least one scheduled backup")
     completed = []
+    upgrades = []
     for path in root.iterdir():
-        match = LOCAL_NAME.fullmatch(path.name)
+        upgrade = PREUPDATE_NAME.fullmatch(path.name)
+        match = upgrade or LOCAL_NAME.fullmatch(path.name)
         manifest = path.with_name(path.name + ".json")
         if (
             not match
             or path.is_symlink()
             or not path.is_file()
             or manifest.is_symlink()
+            or not manifest.is_file()
         ):
             continue
         try:
-            datetime.strptime(match[1], "%Y%m%dT%H%M%SZ")
+            stamp = datetime.strptime(match[1], "%Y%m%dT%H%M%SZ")
             details = json.loads(manifest.read_text(encoding="utf-8"))
-            if details.get("archive") == path.name:
-                completed.append(path)
+            if (
+                details.get("archive") == path.name
+                and details.get("archive_bytes") == path.stat().st_size
+                and details.get("dump_sha256") == checksum(path)
+            ):
+                (upgrades if upgrade else completed).append((stamp, path))
         except (OSError, ValueError, AttributeError):
             continue
-    for path in sorted(completed, key=lambda p: p.name, reverse=True)[keep:]:
+    retain = {p for _, p in sorted(upgrades, reverse=True)[:3]}
+    for limit, bucket in (
+        (keep, lambda d: d.date()),
+        (4, lambda d: d.isocalendar()[:2]),
+        (3, lambda d: (d.year, d.month)),
+    ):
+        periods = set()
+        for stamp, path in sorted(completed, reverse=True):
+            period = bucket(stamp)
+            if period not in periods:
+                retain.add(path)
+                periods.add(period)
+                if len(periods) >= limit:
+                    break
+    for _, path in completed + upgrades:
+        if path in retain:
+            continue
         path.unlink()
         path.with_name(path.name + ".json").unlink()
 
@@ -140,8 +163,9 @@ def local_backup(root, service, keep=7, before_update=False):
         dump.replace(root / filename)
         manifest_path.replace(root / manifest_path.name)
     # Never rotate old copies after a failed dump or validation.
-    if not before_update:
-        prune_local(root, keep)
+    if checksum(root / filename) != manifest["dump_sha256"]:
+        raise RuntimeError("Backup checksum changed after publication")
+    prune_local(root, keep)
     finished = datetime.now(timezone.utc)
     status = {
         **manifest,

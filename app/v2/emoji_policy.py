@@ -101,6 +101,7 @@ async def prior_copy(conn, inc, row):
             t.items.c.media_group_id.is_(None),
             t.items.c.edited_at.is_(None),
             t.revisions.c.content_hash == row["content_hash"],
+            t.revisions.c.content["redacted"].as_boolean().is_not(True),
             t.incidents.c.human_label.is_distinct_from("NOT_SCAM"),
         )
         .order_by(t.items.c.telegram_date.desc())

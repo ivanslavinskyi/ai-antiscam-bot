@@ -87,6 +87,8 @@ def incident_text(row, title=None):
             "Связанное предложение: страйк учитывается один раз за весь случай."
         )
     for item in row.get("texts", [])[:2]:
+        if (item.get("content") or {}).get("redacted"):
+            lines.append("Текст сообщения не хранится.")
         if item.get("text"):
             lines.append(
                 (

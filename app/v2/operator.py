@@ -775,6 +775,23 @@ class Operator:
                 raise Conflict(
                     "Исторические сообщения доступны для ручной разметки; повторная модельная проверка не создаёт санкций."
                 )
+            if await conn.scalar(
+                select(t.revisions.c.id)
+                .join(
+                    t.items,
+                    (t.items.c.id == t.revisions.c.item_id)
+                    & (t.items.c.revision == t.revisions.c.revision),
+                )
+                .where(
+                    t.items.c.chat_id == gid,
+                    t.items.c.incident_key == incident["incident_key"],
+                    t.revisions.c.content["redacted"].as_boolean().is_(True),
+                )
+                .limit(1)
+            ):
+                raise Conflict(
+                    "Текст больше не хранится. Повторная проверка недоступна."
+                )
             version = incident["version"] + 1
             await conn.execute(
                 t.actions.update()

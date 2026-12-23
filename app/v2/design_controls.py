@@ -72,6 +72,7 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
                 [("👥 Подключение с другими людьми", "v:newpeople")],
                 [("Запросы управляющих", "v:grouprequests:0")],
                 [("Состояние бота", "v:service:0")],
+                [("💾 Хранилище", "v:storage")],
                 [("Бюджеты и расходы", "v:budgets:0")],
             ]
         rows.append([("Помощь", "v:privatehelp")])
@@ -204,6 +205,7 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
             "mygroups",
             "groupopen",
             "service",
+            "storage",
             "privatehelp",
             "apmanager",
             "am",
@@ -266,6 +268,18 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
                 actor,
                 "ℹ️ Выберите две группы: рабочую для проверки и админскую для команды. Подайте заявку владельцу; после одобрения включится наблюдение. Команды и ID в рабочей группе не нужны.",
                 keyboard([[("Подключить группу", "v:new"), ("Меню", "v:system:0")]]),
+            )
+        elif cmd == "storage":
+            from app.v2.storage import report
+
+            if not await self.auth.is_owner(actor):
+                raise Denied("Раздел доступен владельцу.")
+            async with self.engine.connect() as conn:
+                message = await report(conn)
+            await self.send(
+                actor,
+                message,
+                keyboard([[("Обновить", "v:storage"), ("Меню", "v:system:0")]]),
             )
         elif cmd == "service":
             if not await self.auth.is_owner(actor):
@@ -795,13 +809,18 @@ class DesignControls(TeamControls, FeedControls, GroupControls):
                 ("История решения", f"v:decisions:{gid}:{iid}"),
             ],
         ]
+        redacted = any(
+            (r.get("content") or {}).get("redacted") for r in row.get("texts", [])
+        )
+        if redacted:
+            rows = [[("История решения", f"v:decisions:{gid}:{iid}")]]
         if row["user_id"]:
             rows.append([("Участник", f"v:user:{gid}:{row['user_id']}")])
         if scope.role != Role.OBSERVER and scope.binding_version:
             rows.append([("Состояние действий Telegram", f"v:page:{gid}:actions")])
-            if not row["legacy"]:
+            if not redacted and not row["legacy"]:
                 rows.append([("Проверить снова", f"v:recheck:{gid}:{iid}")])
-            if row["human_label"] == "NOT_SCAM":
+            if not redacted and row["human_label"] == "NOT_SCAM":
                 rows.append([("📄 Опубликовать копию", f"v:restore:{gid}:{iid}")])
         rows.append([("Назад к карточке", f"v:card:{gid}:{iid}")])
         await self.send(

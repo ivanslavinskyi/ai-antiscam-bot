@@ -77,7 +77,11 @@ Managers assign group-specific roles to known admin-group members. An invitation
 
 Managers can pause a group or request an admin-group transfer, manager change, or disconnection from the owner. Closing a request does not perform the requested change. During a transfer, the existing binding remains active until the new admin card is confirmed delivered. The new binding starts in Observe mode; old control buttons stop working. Disconnecting preserves history, lists, and restrictions.
 
-History supports group, period, and result filters, plus text and author search. **Unban** does not rejoin the member, reset strikes, or grant trust. **Unmute** does not override the group's default permissions. Correcting a label alone does not lift restrictions.
+History supports group, period, and result filters, plus text and author search. Text search, rechecks and text restoration require retained content. A card indicates when content is unavailable. Authors, decisions, strikes and trust credits remain available.
+
+Exempt posts lose their saved content when the check finishes. A reply may still include a quote supplied by Telegram. Closed safe cases keep content for 30 days, violations for 180 days and superseded edits for 7 days unless needed as evidence. Pending reviews and unresolved errors remain available. The owner can open **Storage** in private chat to see database size, growth and the latest cleanup results.
+
+**Unban** does not rejoin the member, reset strikes, or grant trust. **Unmute** does not override the group's default permissions. Correcting a label alone does not lift restrictions.
 
 **Publish a copy** previews the saved text and destination before confirmation. It creates a new bot message; it cannot restore the original message ID, replies, or attachments. A failed model check is not a safe verdict. If permissions fail, fix them and recheck group health; if Telegram's outcome is unknown, reconcile it first.
 

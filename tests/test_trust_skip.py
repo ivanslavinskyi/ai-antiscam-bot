@@ -64,6 +64,14 @@ async def test_trusted_publications_and_edits_skip_all_external_checks(
     async with db.connect() as conn:
         checks = (await conn.execute(select(t.checks))).mappings().all()
         assert len(checks) == 2
+        revisions = (await conn.execute(select(t.revisions))).mappings().all()
+        assert len(revisions) == 2
+        assert all(
+            r["content"] == {"redacted": True}
+            and not (r["text"] or r["normalized"] or r["ocr_text"])
+            for r in revisions
+        )
+        assert all(not c["evidence"] for c in checks)
         assert all(
             c["status"] == "skipped" and c["reason"] == "trusted" and c["error"] is None
             for c in checks

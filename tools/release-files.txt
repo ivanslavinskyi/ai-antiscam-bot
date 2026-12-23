@@ -38,6 +38,7 @@ app/v2/finance.py
 app/v2/group_ui.py
 app/v2/llm.py
 app/v2/maintenance.py
+app/v2/storage.py
 app/v2/message_context.py
 app/v2/migration.py
 app/v2/moderation_policy.py
@@ -77,6 +78,7 @@ ops/antiscam-health.service
 ops/antiscam-health.timer
 ops/backup.env.example
 ops/backup.py
+ops/archive_legacy.py
 ops/container/Dockerfile
 ops/container/Dockerfile.dockerignore
 ops/container/README.md
@@ -139,6 +141,7 @@ tests/test_regressions.py
 tests/test_restore_manifest.py
 tests/test_runtime.py
 tests/test_trust_skip.py
+tests/test_storage.py
 tests/test_ui_ops.py
 tests/test_working_notices.py
 tools/evaluate_models.py

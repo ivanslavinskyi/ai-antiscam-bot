@@ -42,7 +42,7 @@ async def test_worker_remains_alive_after_multiple_jobs(db, bot, test_url):
                 await conn.execute(
                     select(func.count())
                     .select_from(t.inbox)
-                    .where(t.inbox.c.state == "done")
+                    .where(t.inbox.c.state == "done", t.inbox.c.payload == {})
                 )
             ).scalar_one() == 3
     finally:

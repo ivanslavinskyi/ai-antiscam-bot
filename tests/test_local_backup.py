@@ -49,6 +49,7 @@ def pair(root, name, timestamp=None):
     data = {
         "archive": name,
         "archive_bytes": 7,
+        "dump_sha256": backup.checksum(root / name),
         "snapshot_started_at": (timestamp or datetime.now(timezone.utc)).isoformat(),
     }
     (root / (name + ".json")).write_text(json.dumps(data), encoding="utf-8")
@@ -71,11 +72,29 @@ def test_local_rotation_preserves_seven_pairs_and_preupdate_unrelated_incomplete
     orphan = tmp_path / "antiscam-20261001T030000Z.dump"
     orphan.write_bytes(b"incomplete")
     backup.prune_local(tmp_path, 7)
-    for name in names[:3]:
+    # November 1 is the final point in the preceding ISO week.
+    assert (tmp_path / names[0]).exists()
+    for name in names[1:3]:
         assert not (tmp_path / name).exists()
         assert not (tmp_path / (name + ".json")).exists()
     assert all((tmp_path / n).exists() for n in names[3:] + protected)
     assert orphan.exists()
+
+
+def test_calendar_rotation_and_corrupt_upgrade_do_not_displace_verified_pairs(tmp_path):
+    for month in range(1, 7):
+        pair(tmp_path, f"antiscam-2026{month:02d}01T030000Z.dump")
+    for day in range(1, 6):
+        pair(tmp_path, f"preupdate-2026060{day}T030000Z.dump")
+    invalid = tmp_path / "preupdate-20260605T030000Z.dump"
+    invalid.write_bytes(b"changed")
+    backup.prune_local(tmp_path, 1)
+    assert sorted(p.name for p in tmp_path.glob("preupdate-*.dump")) == [
+        f"preupdate-2026060{day}T030000Z.dump" for day in (2, 3, 4, 5)
+    ]
+    assert sorted(p.name for p in tmp_path.glob("antiscam-*.dump")) == [
+        f"antiscam-2026{month:02d}01T030000Z.dump" for month in (3, 4, 5, 6)
+    ]
 
 
 @pytest.mark.parametrize("failure", ["pg_dump", "pg_restore", None])
@@ -113,7 +132,8 @@ def test_failed_dump_never_rotates_or_updates_success(tmp_path, monkeypatch, fai
         status = backup.local_backup(tmp_path, "fixture", keep=1)
         assert status["storage"] == "local"
         assert status["dump_sha256"] == backup.checksum(tmp_path / status["archive"])
-        assert not (tmp_path / previous["archive"]).exists()
+        # The oldest monthly point survives the daily count limit.
+        assert (tmp_path / previous["archive"]).exists()
         pinned = backup.local_backup(tmp_path, "fixture", keep=1, before_update=True)
         assert pinned["archive"].startswith("preupdate-")
         assert (tmp_path / status["archive"]).exists()

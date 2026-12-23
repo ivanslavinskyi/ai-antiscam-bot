@@ -104,6 +104,7 @@ async def test_local_promotion_uses_normal_fences_and_notices(db, bot, auth):
     [
         "same",
         "other_emoji",
+        "redacted",
         "other_author",
         "expired",
         "corrected",
@@ -126,6 +127,12 @@ async def test_repeat_uses_exact_current_source(db, bot, variant):
         )
         if variant == "corrected":
             await conn.execute(t.incidents.update().values(human_label="NOT_SCAM"))
+        if variant == "redacted":
+            await conn.execute(
+                t.revisions.update().values(
+                    text="", normalized="", content={"redacted": True}
+                )
+            )
     if variant == "edited":
         await pipeline.ingest(message(1, text="corrected"), 2)
     await pipeline.ingest(

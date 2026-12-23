@@ -11,7 +11,7 @@ from aiogram.exceptions import (
 )
 from sqlalchemy import select
 
-from app.v2 import tables as t
+from app.v2 import storage, tables as t
 from app.v2.content import extract, normalize
 from app.v2.emoji_text import EmojiText
 from app.v2.emoji_policy import MaskedAd, inspect_layout, prior_copy
@@ -373,6 +373,10 @@ class Pipeline:
         if denied:
             # Blacklist is explicit local deny, separately recorded from model classification.
             return await self.finish(inc, version, settings, rows, skip="blacklisted")
+        if any(r["content"].get("redacted") for r in rows):
+            return await self.finish(
+                inc, version, settings, rows, error="content_unavailable"
+            )
         community = policy.moderation_profile == "ua_ch_refugees"
         layout = None
         if community and len(rows) == 1 and not rows[0]["media_group_id"]:
@@ -410,7 +414,10 @@ class Pipeline:
                     async with self.engine.begin() as conn:
                         await conn.execute(
                             t.revisions.update()
-                            .where(t.revisions.c.id == row["id"])
+                            .where(
+                                t.revisions.c.id == row["id"],
+                                t.revisions.c.content != storage.REDACTED,
+                            )
                             .values(content=content)
                         )
                     if context["incomplete"] and not community:
@@ -441,7 +448,10 @@ class Pipeline:
                         async with self.engine.begin() as conn:
                             await conn.execute(
                                 t.revisions.update()
-                                .where(t.revisions.c.id == row["id"])
+                                .where(
+                                    t.revisions.c.id == row["id"],
+                                    t.revisions.c.content != storage.REDACTED,
+                                )
                                 .values(content=content)
                             )
                 if content.get("unsupported"):
@@ -462,7 +472,10 @@ class Pipeline:
                     async with self.engine.begin() as conn:
                         await conn.execute(
                             t.revisions.update()
-                            .where(t.revisions.c.id == row["id"])
+                            .where(
+                                t.revisions.c.id == row["id"],
+                                t.revisions.c.content != storage.REDACTED,
+                            )
                             .values(ocr_text=ocr)
                         )
                 decoded, unread = await self.emoji_text.resolve(
@@ -479,7 +492,10 @@ class Pipeline:
                     async with self.engine.begin() as conn:
                         await conn.execute(
                             t.revisions.update()
-                            .where(t.revisions.c.id == row["id"])
+                            .where(
+                                t.revisions.c.id == row["id"],
+                                t.revisions.c.content != storage.REDACTED,
+                            )
                             .values(content=content)
                         )
                 own.append(normalize(decoded + "\n" + ocr))
@@ -518,7 +534,10 @@ class Pipeline:
                     ).scalar_one()
                     await conn.execute(
                         t.revisions.update()
-                        .where(t.revisions.c.id == rows[-1]["id"])
+                        .where(
+                            t.revisions.c.id == rows[-1]["id"],
+                            t.revisions.c.content != storage.REDACTED,
+                        )
                         .values(content={**saved, "recent_author_messages": recent})
                     )
             verdict, meta = await self.classifier.classify(
@@ -846,6 +865,24 @@ class Pipeline:
                     conn, t.deny, inc["chat_id"], inc["user_id"]
                 ):
                     skip, verdict, error = "trusted", None, None
+            if skip in {"trusted", "administrator"}:
+                ids = [r["id"] for r in rows]
+                if version == 1:
+                    await storage.redact(conn, ids, first_check=True)
+                elif not current["active_strike"] and current["human_label"] != "SCAM":
+                    # A recheck can follow an earlier verdict on the same revision.
+                    protected = set(
+                        await conn.scalars(
+                            select(t.checks.c.revision_id).where(
+                                t.checks.c.revision_id.in_(ids),
+                                t.checks.c.label == "SCAM",
+                            )
+                        )
+                    )
+                    await storage.redact(
+                        conn, [rid for rid in ids if rid not in protected]
+                    )
+                evidence = {}
             evidence = evidence or {}
             local_rule = isinstance(verdict, MaskedAd)
             if local_rule and not evidence["emoji_layout"]["offer_layout"]:

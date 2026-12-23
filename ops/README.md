@@ -48,11 +48,11 @@
 
 `python -m ops.backup` использует Linux lock, согласованный экспортированный snapshot PostgreSQL, custom dump, SHA-256 и построчный manifest из того же snapshot. По умолчанию сохраняет обычные `.dump` и `.dump.json` в `/var/lib/antiscam/backups`, проверяет чтение `pg_restore --list` и только после успеха запускает ротацию. Не требует Telegram, модели, облака или ключа шифрования. Настройки: `backup.env.example`.
 
-Timer запускается ежедневно в 03:00 UTC; `Persistent=true` догоняет пропущенный запуск после включения сервера. `BACKUP_KEEP_COUNT=7` хранит последние семь успешных плановых копий. Health проверяет наличие файла и возраст снимка: по умолчанию 26 часов (`BACKUP_MAX_AGE_SECONDS=93600`, сутки плюс два часа допуска). Ошибка создания/проверки не удаляет прежние копии и не обновляет отметку успеха.
+The persistent timer runs at 03:00 UTC. `BACKUP_KEEP_COUNT` sets the daily count (default 7). The health check verifies the latest file and its age (default 26 hours). A failed dump or validation leaves existing backups and the success marker untouched.
 
 Для очереди предупреждение владельцу начинается при ожидании готового задания от 60 секунд, критический сигнал — от 300 секунд; независимый health-процесс также считает пять минут критической задержкой. Отдельный предел 15 минут для автоматических санкций не используется как порог раннего оповещения. Проверка выполняется раз в минуту; предупреждения одного уровня дедуплицируются в пределах часа, повышение уровня создаёт отдельное уведомление.
 
-Перед обновлением выполнить `python -m ops.backup --before-update` с тем же защищённым окружением. Копии `preupdate-YYYYMMDDTHHMMSSZ.dump` не удаляются ежедневной ротацией; убрать их можно отдельно после приёмки обновления. Ротация касается только завершённых пар `antiscam-YYYYMMDDTHHMMSSZ.dump` и соответствующего manifest. Чужие файлы, старые `.dump.age`, незавершённые копии и symlink не удаляются. При необходимости ручные дополнительные плановые запуски тоже входят в последние семь.
+Before deployment, run `python -m ops.backup --before-update`. After a successful local backup, rotation keeps the latest verified copy for each of the last seven backup days, four ISO weeks and three calendar months plus the last three pre-update copies. Periods may overlap. Incomplete pairs, symlinks, mismatched checksums and unrelated files are excluded.
 
 Прежний режим age+rclone сохранён как необязательный: включается только явным `BACKUP_REMOTE` и требует `AGE_RECIPIENT`. Для согласованного варианта эти переменные оставлять незаданными. Внешнее хранилище не является выпускным условием.
 
@@ -92,3 +92,19 @@ Timer запускается ежедневно в 03:00 UTC; `Persistent=true` 
 ## Что фиксировать в выпускном протоколе
 
 Коммит/хеш файлов, версии окружения, время последнего старого update и первого V2 update, SHA-256 архива, отчёты миграции и восстановления, численные инварианты, проверку обеих групп и ролей, фактические RPO/RTO, 24-часовое наблюдение. Для непроверенного пункта писать «не проверено», не «пройдено».
+
+## V2.14 storage maintenance
+
+The bot runs cleanup at 04:30 Europe/Zurich in batches of 250. Processed work-group posts drop raw updates on ingestion, other finished updates after 24 hours. Receipts preserve deduplication. Completed jobs expire after 7 days and sent or cancelled notifications after 30. Selected technical events expire after 90 days. Older usage and settled budget entries become separate UTC group/day totals. Keep those ledgers separate when reporting costs. Unresolved work, restriction evidence, decisions and trust history stay intact. See the [moderator guide](../docs/MODERATOR_GUIDE.md) for content retention.
+
+Use a verified full backup before the one-time V1 archive. With the runtime DB connection and a private directory outside backup rotation, run these steps once. Review the verified row count and digest before applying.
+
+```sh
+umask 077
+set -C
+python -m ops.archive_legacy export > messages.json.gz
+python -m ops.archive_legacy verify < messages.json.gz
+python -m ops.archive_legacy apply < messages.json.gz
+```
+
+The archive contains private data. Restrict access and retain it separately for recovery. The command checks every source hash, the verified import digest and V2 links. Applying it clears duplicate V1 text, model reasons and raw JSON while preserving keys. The schema is unchanged. An image rollback alone cannot restore removed content. Recover missing payloads from a verified backup in an isolated database and reconcile any subsequent changes. PostgreSQL normally reuses free space after vacuum.

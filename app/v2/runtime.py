@@ -141,6 +141,7 @@ class Runtime:
             if row["state"] == "done":
                 return
         update = Update.model_validate(row["payload"])
+        completed = {"state": "done"}
         if update.callback_query:
             await self.ui.callback(update.callback_query)
         elif update.chat_member:
@@ -189,9 +190,11 @@ class Runtime:
                 await self.chat_migration(message)
             elif not await self.ui.message(message):
                 await self.pipeline.ingest(message, update.update_id)
+                # Durable revisions now own the content. Keep only the receipt.
+                completed["payload"] = {}
         async with self.engine.begin() as conn:
             await conn.execute(
-                t.inbox.update().where(t.inbox.c.id == iid).values(state="done")
+                t.inbox.update().where(t.inbox.c.id == iid).values(**completed)
             )
 
     async def chat_migration(self, message):
