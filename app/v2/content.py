@@ -133,7 +133,9 @@ class OCR:
                         str(path),
                         "stdout",
                         "-l",
-                        "rus+ukr+eng",
+                        # Short uppercase glyph runs are ambiguous across scripts.
+                        # Latin first avoids forcing MARKET into Cyrillic.
+                        "eng+rus+ukr" if block else "rus+ukr+eng",
                         "--psm",
                         "6" if block else "3",
                         stdout=asyncio.subprocess.PIPE,
